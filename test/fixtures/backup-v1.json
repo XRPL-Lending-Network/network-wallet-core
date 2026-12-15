@@ -1,0 +1,14 @@
+{
+  "format": "xrpl-seed-vault-backup",
+  "version": 1,
+  "address": "r3sNTMefq5gsRumMYsNznnX6yzzxVH6dTC",
+  "container": {
+    "cipher": "AES-256-GCM",
+    "ciphertext": "cub4pgzcmUz/OHhowOFgPlsVDbWeo5udXYS866bpTjBt1uaFpvaKvrPQxy2/PH69i0AvI5ul70k184smXQJanLRusb+nDptiKRww3TlA",
+    "iterations": 600000,
+    "iv": "SZ3o7iDp965azy5V",
+    "kdf": "PBKDF2-SHA-256",
+    "salt": "jylpb2d1k3I6iGX5jxYaKw==",
+    "version": 1
+  }
+}

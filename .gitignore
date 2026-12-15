@@ -1,0 +1,7 @@
+node_modules/
+dist/
+coverage/
+*.tmp
+.network-wallet-core.json
+xrpl-wallet-backup-*.json
+.test-build/

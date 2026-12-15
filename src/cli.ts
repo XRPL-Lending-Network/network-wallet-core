@@ -1,0 +1,490 @@
+#!/usr/bin/env node
+import { openSync } from "node:fs";
+import { open, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import tty from "node:tty";
+import { parseArgs } from "node:util";
+
+import { parseTransactionFlags, type Transaction } from "xrpl";
+
+import { SEED_VAULT_PASSWORD_MINIMUM_LENGTH, XRPL_CLASSIC_ADDRESS } from "./constants.js";
+import { isSeedVaultError } from "./errors.js";
+import {
+  createLocalWalletSecret,
+  forgetLocalWalletSecret,
+  generateLocalWalletSecret,
+  type LocalWalletImportInput,
+} from "./secret.js";
+import { seedVaultBackupFileName } from "./backup.js";
+import { inspectTransaction, signMessage, signTransaction, verifyMessage } from "./signing.js";
+import { createFileStore } from "./stores/file.js";
+import { createSeedVault } from "./vault.js";
+
+const USAGE = `Usage: network-wallet-core <command> [options]
+
+Commands:
+  generate [--algorithm ed25519|secp256k1]   Create a new account and store it encrypted
+  import --type seed|mnemonic|xaman|hex      Store an existing secret (typed hidden on one line,
+         [--algorithm ed25519|secp256k1]     or piped); --algorithm overrides a seed's own type
+  list                                       List stored addresses
+  sign-tx <address> [file] [--max-fee drops] Sign a prepared transaction JSON (file or stdin);
+                                             shows it and asks to confirm unless --yes
+  sign-message <address> <message>           Sign a text message
+  verify-message <json-file> [--address r..] Verify a sign-message result
+  change-password <address>                  Re-encrypt under a new password
+  export-backup <address> [--out file]       Write the encrypted backup file
+  import-backup <file>                       Store an account from a backup file
+  reveal <address> --yes                     Print the secret (seed, words or hex key)
+  remove <address> --yes                     Delete the stored record (asks no password)
+
+Options:
+  --vault <path>   Vault file (default: $NETWORK_WALLET_CORE or ~/.network-wallet-core.json)
+  --overwrite      Replace an existing vault record for the same address
+  --yes            Confirm reveal, remove and sign-tx without asking
+
+Passwords and secrets are read from the terminal without echo (also when
+stdin is redirected). For scripts, set NETWORK_WALLET_CORE_PASSWORD (plus
+NETWORK_WALLET_CORE_NEW_PASSWORD for change-password) and pipe the secret
+into import (a BIP-39 passphrase, if the mnemonic has one, goes in
+NETWORK_WALLET_CORE_MNEMONIC_PASSPHRASE). Secrets are never accepted as command-line
+arguments. Signing is offline: prepare the transaction (Fee, Sequence,
+LastLedgerSequence) beforehand and submit the printed tx_blob yourself.
+The Fee limit is 1 XRP unless --max-fee says otherwise.
+Set NETWORK_WALLET_CORE_NO_PROMPT=1 to fail instead of asking on the terminal.`;
+
+/**
+ * Everything outside printable ASCII as a \u escape: text that came from a
+ * file or an argument cannot move the cursor, recolour or reorder what the
+ * terminal shows (escape sequences, C1 controls, bidi and zero-width marks).
+ */
+const printable = (text: string): string =>
+  text.replace(/[^\x20-\x7E\n]/gu, (char) =>
+    Array.from({ length: char.length }, (_, index) => `\\u${char.charCodeAt(index).toString(16).padStart(4, "0")}`).join(""),
+  );
+
+/** An error whose text is ours and fixed: safe to print. */
+class CliError extends Error {}
+
+const fail = (message: string): never => {
+  process.stderr.write(`${printable(message)}\n`);
+  process.exit(1);
+};
+
+/** Transactions, backups and message files are a few KiB; more is a mistake. */
+const MAX_INPUT_BYTES = 1024 * 1024;
+
+const readStdin = async (): Promise<string> => {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_INPUT_BYTES) throw new CliError("The input is too large.");
+    chunks.push(chunk as Buffer);
+  }
+  const all = Buffer.concat(chunks);
+  try {
+    return all.toString("utf8");
+  } finally {
+    // The piped text may be a secret: wipe the buffers we own.
+    all.fill(0);
+    for (const chunk of chunks) chunk.fill(0);
+  }
+};
+
+/** Reads a small text file; errors never quote the path or the content. */
+const readTextFile = async (path: string, what: string): Promise<string> => {
+  let handle;
+  try {
+    handle = await open(path, "r");
+  } catch {
+    throw new CliError(`${what}: the file cannot be opened.`);
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > MAX_INPUT_BYTES) throw new CliError(`${what}: the file is not a regular file of a sane size.`);
+    return await handle.readFile("utf8");
+  } catch (error) {
+    if (error instanceof CliError) throw error;
+    throw new CliError(`${what}: the file cannot be read.`);
+  } finally {
+    await handle.close();
+  }
+};
+
+const NO_TERMINAL = "No terminal to read from; set NETWORK_WALLET_CORE_PASSWORD (and pipe secrets into import).";
+
+/** The controlling terminal: stdin when it is one, otherwise /dev/tty (CONIN$ on Windows). */
+const openTerminal = (): { input: tty.ReadStream; owned: boolean } | null => {
+  if (process.env.NETWORK_WALLET_CORE_NO_PROMPT === "1") return null;
+  if (process.stdin.isTTY) return { input: process.stdin as tty.ReadStream, owned: false };
+  try {
+    const fd = openSync(process.platform === "win32" ? "\\\\.\\CONIN$" : "/dev/tty", "r");
+    if (!tty.isatty(fd)) return null;
+    return { input: new tty.ReadStream(fd), owned: true };
+  } catch {
+    return null;
+  }
+};
+
+const openTerminalAvailable = (): boolean => {
+  const terminal = openTerminal();
+  if (terminal?.owned) terminal.input.destroy();
+  return terminal !== null;
+};
+
+/** Reads one line from the terminal, without echo unless `echo`. */
+const promptHidden = (question: string, echo = false): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const terminal = openTerminal();
+    if (!terminal) {
+      reject(new CliError(NO_TERMINAL));
+      return;
+    }
+    const { input, owned } = terminal;
+    try {
+      // Fails where the handle is a console we may not control (no real terminal).
+      input.setRawMode(true);
+    } catch {
+      if (owned) input.destroy();
+      reject(new CliError(NO_TERMINAL));
+      return;
+    }
+    process.stderr.write(question);
+    input.resume();
+    input.setEncoding("utf8");
+    let value = "";
+    const finish = () => {
+      try {
+        input.setRawMode(false);
+      } catch {
+        // The terminal is gone; nothing to restore.
+      }
+      input.pause();
+      input.off("data", onData);
+      input.off("end", onClosed);
+      input.off("close", onClosed);
+      input.off("error", onClosed);
+      if (owned) input.destroy();
+      process.stderr.write("\n");
+    };
+    // A hang-up must not look like an answer, nor leave the promise pending.
+    const onClosed = () => {
+      finish();
+      reject(new CliError("The terminal closed before the input was complete."));
+    };
+    // Arrow keys and other escape sequences are not part of a password:
+    // "none" | "esc" (just saw ESC) | "csi" (inside ESC [ ... until a final byte) | "ss3" (ESC O + one byte).
+    // They are swallowed while typing, and the line is then refused: a
+    // password silently missing a key the user pressed would lock them out.
+    let escape: "none" | "esc" | "csi" | "ss3" = "none";
+    let sawControl = false;
+    const onData = (chunk: string) => {
+      for (const char of chunk) {
+        if (escape !== "none") {
+          if (escape === "esc") escape = char === "[" ? "csi" : char === "O" ? "ss3" : "none";
+          else if (escape === "ss3" || (char >= "@" && char <= "~")) escape = "none";
+          continue;
+        }
+        if (char === "\u001b") {
+          escape = "esc";
+          sawControl = true;
+          continue;
+        }
+        if (char === "\r" || char === "\n" || char === "\u0004") {
+          finish();
+          if (sawControl) reject(new CliError("The input contained control keys (arrows, Tab, Escape, Ctrl); nothing was done. Type it again without them."));
+          else resolve(value);
+          return;
+        }
+        if (char === "\u0003") {
+          input.setRawMode(false);
+          process.stderr.write("\n");
+          process.exit(130);
+        }
+        // By code point, so a backspace never leaves half an emoji behind.
+        if (char === "\u007f" || char === "\b") value = Array.from(value).slice(0, -1).join("");
+        // Ctrl-U clears the line; other control characters are not text.
+        else if (char === "\u0015") value = "";
+        else if (char < " ") sawControl = true;
+        else {
+          value += char;
+          if (echo) process.stderr.write(char);
+        }
+      }
+    };
+    input.on("data", onData);
+    input.once("end", onClosed);
+    input.once("close", onClosed);
+    input.once("error", onClosed);
+  });
+
+/** An empty variable counts as not set: it must never stand in for a password. */
+const fromEnvironment = (name: string): string | undefined => process.env[name] || undefined;
+
+const readPassword = async (label = "Password: "): Promise<string> =>
+  fromEnvironment("NETWORK_WALLET_CORE_PASSWORD") ?? promptHidden(label);
+
+const readNewPassword = async (envName: string): Promise<string> => {
+  const fromEnv = fromEnvironment(envName);
+  const password = fromEnv ?? (await promptHidden("New password: "));
+  if (Array.from(password).length < SEED_VAULT_PASSWORD_MINIMUM_LENGTH) {
+    fail(`The password must be at least ${SEED_VAULT_PASSWORD_MINIMUM_LENGTH} characters.`);
+  }
+  if (fromEnv === undefined && (await promptHidden("Repeat new password: ")) !== password) {
+    fail("The passwords do not match.");
+  }
+  return password;
+};
+
+/** Escaped like everything else shown: a \\u escape inside a JSON string parses back to the same text. */
+const printJson = (value: unknown) => process.stdout.write(`${printable(JSON.stringify(value, null, 2))}\n`);
+
+/** JSON text from a file or a pipe; a BOM added by a text editor is not part of it. */
+const parseJson = (text: string): unknown => JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+
+/** Most positional arguments each command takes; more is refused instead of ignored. */
+const ARGUMENTS: Record<string, number> = {
+  "change-password": 1,
+  "export-backup": 1,
+  generate: 0,
+  import: 0,
+  "import-backup": 1,
+  list: 0,
+  remove: 1,
+  reveal: 1,
+  "sign-message": 2,
+  "sign-tx": 2,
+  "verify-message": 1,
+};
+
+const parseCommandLine = () => {
+  try {
+    return parseArgs({
+      allowPositionals: true,
+      options: {
+        address: { type: "string" },
+        algorithm: { type: "string" },
+        help: { type: "boolean", short: "h" },
+        "max-fee": { type: "string" },
+        out: { type: "string" },
+        overwrite: { type: "boolean" },
+        type: { type: "string" },
+        vault: { type: "string" },
+        yes: { type: "boolean" },
+      },
+    });
+  } catch {
+    // parseArgs quotes the offending token, which could be a mistyped secret.
+    throw new CliError(`Unknown or incomplete option.\n\n${USAGE}`);
+  }
+};
+
+/** Runs library signing code; its own error texts are fixed and safe to print. */
+const signing = <T>(run: () => T): T => {
+  try {
+    return run();
+  } catch (error) {
+    if (isSeedVaultError(error)) throw error;
+    throw new CliError(error instanceof Error ? error.message : "Signing failed.");
+  }
+};
+
+const main = async () => {
+  const { values, positionals } = parseCommandLine();
+  const [command, ...args] = positionals;
+  if (values.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return;
+  }
+  if (command === undefined) return fail(USAGE);
+  const most = Object.hasOwn(ARGUMENTS, command) ? ARGUMENTS[command] : undefined;
+  // The token itself is not echoed: it could be a secret typed by mistake.
+  if (most === undefined) fail(`Unknown command.\n\n${USAGE}`);
+  if (args.length > (most as number)) {
+    fail(
+      command === "import"
+        ? "import takes no arguments: a secret is typed at the prompt or piped, never passed on the command line."
+        : `${command}: too many arguments.`,
+    );
+  }
+  const vaultPath = values.vault || process.env.NETWORK_WALLET_CORE || join(homedir(), ".network-wallet-core.json");
+  const vault = createSeedVault(createFileStore(vaultPath));
+  const overwrite = values.overwrite === true;
+  const needAddress = (): string => {
+    const address = args[0] ?? fail(`${command}: missing <address>.`);
+    if (!XRPL_CLASSIC_ADDRESS.test(address)) fail(`${command}: <address> is not a classic XRPL address.`);
+    return address;
+  };
+  const algorithmOption = (): "ed25519" | "secp256k1" | undefined => {
+    const algorithm = values.algorithm;
+    if (algorithm !== undefined && algorithm !== "ed25519" && algorithm !== "secp256k1") {
+      fail("--algorithm must be ed25519 or secp256k1.");
+    }
+    return algorithm as "ed25519" | "secp256k1" | undefined;
+  };
+
+  switch (command) {
+    case "generate": {
+      const secret = await generateLocalWalletSecret({ algorithm: algorithmOption() ?? "ed25519" });
+      try {
+        const password = await readNewPassword("NETWORK_WALLET_CORE_PASSWORD");
+        printJson(await vault.save(secret, password, { overwrite }));
+      } finally {
+        forgetLocalWalletSecret(secret);
+      }
+      process.stderr.write("Stored encrypted. Run export-backup and keep the file and the password apart.\n");
+      return;
+    }
+    case "import": {
+      const type = values.type;
+      if (type !== "seed" && type !== "mnemonic" && type !== "xaman" && type !== "hex") {
+        fail("import: --type must be seed, mnemonic, xaman or hex.");
+      }
+      // Typed: hidden, like a password. Piped: read to the end.
+      const text = (process.stdin.isTTY ? await promptHidden("Secret: ") : await readStdin()).trim();
+      const algorithm = algorithmOption();
+      if (algorithm !== undefined && type !== "seed") fail("import: --algorithm applies to --type seed only.");
+      // A BIP-39 passphrase changes the account: asked for when typing, from the environment when piping.
+      const passphrase =
+        type !== "mnemonic"
+          ? ""
+          : (process.env.NETWORK_WALLET_CORE_MNEMONIC_PASSPHRASE ??
+            (process.stdin.isTTY ? await promptHidden("BIP-39 passphrase (empty for none): ") : ""));
+      const input: LocalWalletImportInput =
+        type === "mnemonic"
+          ? { type, passphrase, value: text.split(/\s+/u) }
+          : type === "xaman"
+          ? { type, value: text.split(/\s+/u) }
+          : type === "seed"
+            ? { type, value: text, ...(algorithm === undefined ? {} : { algorithm }) }
+            : { type: "hex", value: text };
+      const secret = await createLocalWalletSecret(input);
+      try {
+        const password = await readNewPassword("NETWORK_WALLET_CORE_PASSWORD");
+        printJson(await vault.save(secret, password, { overwrite }));
+      } finally {
+        forgetLocalWalletSecret(secret);
+      }
+      return;
+    }
+    case "list":
+      printJson(await vault.listAddresses());
+      return;
+    case "sign-tx": {
+      const address = needAddress();
+      if (!args[1] && process.stdin.isTTY) fail("sign-tx: give the transaction file, or pipe the JSON in.");
+      const text = args[1] ? await readTextFile(args[1], "sign-tx") : await readStdin();
+      let transaction: Transaction;
+      try {
+        transaction = parseJson(text) as Transaction;
+      } catch {
+        return fail("sign-tx: the transaction is not valid JSON.");
+      }
+      const maxFee = values["max-fee"];
+      if (maxFee !== undefined && !/^\d{1,19}$/u.test(maxFee)) fail("--max-fee must be a whole number of drops.");
+      const options = maxFee === undefined ? {} : { maxFeeDrops: maxFee };
+      // Shown: the transaction as it is encoded and signed (not the input
+      // text), every field, with Flags spelled out.
+      const shown = signing(() => inspectTransaction(address, transaction, options));
+      if (typeof shown.Flags === "number" && typeof shown.TransactionType === "string") {
+        try {
+          const names = Object.entries(parseTransactionFlags({ ...(shown as unknown as Transaction) }))
+            .filter(([, on]) => on)
+            .map(([name]) => name);
+          shown.Flags = `${String(shown.Flags)}${names.length ? ` (${names.join(", ")})` : ""}`;
+        } catch {
+          // Unknown flags for this type: the number is shown as is.
+        }
+      }
+      process.stderr.write(`Signing for ${address}:\n${printable(JSON.stringify(shown, null, 2))}\n`);
+      if (!values.yes) {
+        if (!openTerminalAvailable()) fail("sign-tx: no terminal to confirm on; review the transaction above and add --yes.");
+        const answer = await promptHidden("Sign this transaction? [y/N] ", true);
+        if (!/^y(es)?$/iu.test(answer.trim())) fail("Not signed.");
+      }
+      const password = await readPassword();
+      printJson(
+        await vault.withWallet(address, password, (wallet) => signing(() => signTransaction(wallet, transaction, options))),
+      );
+      return;
+    }
+    case "sign-message": {
+      const address = needAddress();
+      const message = args[1] ?? fail("sign-message: missing <message>.");
+      const password = await readPassword();
+      printJson(await vault.withWallet(address, password, (wallet) => signing(() => signMessage(wallet, message))));
+      return;
+    }
+    case "verify-message": {
+      const file = args[0] ?? fail("verify-message: missing <json-file>.");
+      let signed: Parameters<typeof verifyMessage>[0];
+      try {
+        signed = parseJson(await readTextFile(file, "verify-message")) as Parameters<typeof verifyMessage>[0];
+      } catch {
+        // Never echo the parser's message: it quotes the file's first bytes.
+        return fail("verify-message: the file is not a readable JSON sign-message result.");
+      }
+      const valid = verifyMessage(signed, values.address);
+      // With the address the signature was checked against: without --address
+      // that is only the one the file itself names.
+      printJson(valid ? { valid, address: values.address ?? signed.signerAddress, message: signed.message } : { valid });
+      if (!valid) process.exitCode = 1;
+      return;
+    }
+    case "change-password": {
+      const address = needAddress();
+      const oldPassword = await readPassword("Current password: ");
+      const newPassword = await readNewPassword("NETWORK_WALLET_CORE_NEW_PASSWORD");
+      await vault.changePassword(address, oldPassword, newPassword);
+      printJson({ address });
+      return;
+    }
+    case "export-backup": {
+      const address = needAddress();
+      const out = values.out ?? seedVaultBackupFileName(address);
+      // Never replaces an existing file (wx does not follow a planted symlink either).
+      try {
+        await writeFile(out, `${await vault.exportBackup(address)}\n`, { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        if (isSeedVaultError(error)) throw error;
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") fail("export-backup: the output file exists; choose another --out.");
+        fail("export-backup: the output file cannot be written.");
+      }
+      printJson({ address, file: out });
+      return;
+    }
+    case "import-backup": {
+      const file = args[0] ?? fail("import-backup: missing <file>.");
+      const text = await readTextFile(file, "import-backup");
+      const password = await readPassword();
+      printJson(await vault.importBackup(text, password, { overwrite }));
+      return;
+    }
+    case "reveal": {
+      const address = needAddress();
+      if (!values.yes) fail("reveal prints the secret in clear text; add --yes to confirm.");
+      const password = await readPassword();
+      // Escaped like all output: a passphrase is shown as a JSON string, where \\u escapes read back the same.
+      process.stdout.write(`${printable(await vault.reveal(address, password))}\n`);
+      return;
+    }
+    case "remove": {
+      const address = needAddress();
+      if (!values.yes) fail("remove deletes the record; make sure you have a backup, then add --yes.");
+      await vault.remove(address);
+      printJson({ removed: address });
+      return;
+    }
+    default:
+      fail(`Unknown command.\n\n${USAGE}`);
+  }
+};
+
+main().catch((error: unknown) => {
+  if (isSeedVaultError(error)) fail(`${error.code}: ${error.message}`);
+  if (error instanceof CliError) fail(error.message);
+  // Anything else (a system or dependency error) may quote paths or input: only its kind is shown.
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  fail(`Unexpected error${typeof code === "string" && /^[A-Z0-9_]{1,40}$/u.test(code) ? ` (${code})` : ""}.`);
+});

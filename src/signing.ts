@@ -1,0 +1,393 @@
+import { deriveAddress, sign, verify } from "ripple-keypairs";
+import { decode, encode, isValidXAddress, validate, xAddressToClassicAddress, type Transaction, type Wallet } from "xrpl";
+
+import { XRPL_CLASSIC_ADDRESS } from "./constants.js";
+import type { SeedVault } from "./vault.js";
+
+const utf8ToHex = (text: string): string =>
+  Array.from(new TextEncoder().encode(text), (byte) => byte.toString(16).padStart(2, "0"))
+    .join("")
+    .toUpperCase();
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+export interface SignedTransaction {
+  hash: string;
+  tx_blob: string;
+}
+
+export interface SignedMessage {
+  message: string;
+  publicKey: string;
+  signature: string;
+  signerAddress: string;
+}
+
+/**
+ * Fields the signer refuses to fill: signing is offline, so the caller
+ * prepares the transaction (for example with xrpl.js `client.autofill`).
+ * LastLedgerSequence is required so a signed blob cannot be held back and
+ * submitted at any later time.
+ */
+const REQUIRED_FIELDS = ["Fee", "Sequence", "LastLedgerSequence"] as const;
+
+const UINT32_MAX = 0xffff_ffff;
+const DROPS = /^\d{1,19}$/u;
+
+/**
+ * 1 XRP. A typical fee is 10-20 drops. Transactions that burn an owner
+ * reserve as their fee (AccountDelete, AMMCreate) need a higher limit.
+ */
+export const DEFAULT_MAX_FEE_DROPS = 1_000_000n;
+
+export interface SignTransactionOptions {
+  /** Refuse a Fee above this many drops (default DEFAULT_MAX_FEE_DROPS). */
+  maxFeeDrops?: bigint | number | string;
+}
+
+const NOT_PLAIN = "The transaction is not plain JSON data.";
+const NOT_AS_GIVEN =
+  "The transaction has a field or a value that the XRPL encoding would not carry as written; nothing was signed.";
+const NOT_ENCODABLE = "The transaction is not valid for the XRPL encoding; nothing was signed.";
+const NOT_VALID = "The transaction is not a valid XRPL transaction of its type; nothing was signed.";
+const MAX_DEPTH = 32;
+
+/**
+ * A deep copy made of plain data only. Everything after this works on the
+ * copy, so an object with getters, a proxy or inherited keys cannot show
+ * one value to the checks and another to the signer.
+ */
+const toPlain = (value: unknown, depth = 0): unknown => {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error(NOT_PLAIN);
+    return value;
+  }
+  if (typeof value !== "object" || depth > MAX_DEPTH) throw new Error(NOT_PLAIN);
+  if (Array.isArray(value)) return Array.from(value, (item) => toPlain(item, depth + 1));
+  const prototype = Object.getPrototypeOf(value) as unknown;
+  if (prototype !== Object.prototype && prototype !== null) throw new Error(NOT_PLAIN);
+  const copy: Record<string, unknown> = {};
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== "string" || !descriptor || !descriptor.enumerable || !("value" in descriptor)) throw new Error(NOT_PLAIN);
+    if (descriptor.value === undefined) continue;
+    // defineProperty: "__proto__" stays an ordinary own key of the copy.
+    Object.defineProperty(copy, key, { configurable: true, enumerable: true, value: toPlain(descriptor.value, depth + 1), writable: true });
+  }
+  return copy;
+};
+
+/**
+ * The checks that need no key. Returns a plain deep copy with `Account` set
+ * to the classic address, without `SigningPubKey` (the signer sets its own)
+ * and without top-level null fields (xrpl.js treats those as absent).
+ * Error texts are fixed: they name a field, never a value from the input.
+ */
+const prepare = (address: string, transaction: unknown, options: SignTransactionOptions | undefined): Record<string, unknown> => {
+  if (!isRecord(transaction)) throw new Error("The transaction is not an object.");
+  const tx = toPlain(transaction) as Record<string, unknown>;
+  for (const key of Object.keys(tx)) if (tx[key] === null) delete tx[key];
+  delete tx.SigningPubKey;
+  if ("TxnSignature" in tx || "Signers" in tx) throw new Error("The transaction already carries a signature field.");
+  const account = tx.Account ?? address;
+  if (typeof account !== "string") throw new Error("The transaction is not for this account.");
+  if (account !== address) {
+    // An X-address is accepted only as another spelling of the same account:
+    // one with a tag would add a SourceTag the caller never wrote.
+    if (!isValidXAddress(account)) throw new Error("The transaction is not for this account.");
+    const decoded = xAddressToClassicAddress(account);
+    if (decoded.classicAddress !== address) throw new Error("The transaction is not for this account.");
+    if (decoded.tag !== false) throw new Error("The transaction Account is an X-address with a tag; use SourceTag.");
+  }
+  tx.Account = address;
+  for (const field of REQUIRED_FIELDS) {
+    if (tx[field] === undefined) throw new Error(`The transaction has no ${field}; prepare it before signing.`);
+  }
+  for (const field of ["Sequence", "LastLedgerSequence"] as const) {
+    const value = tx[field];
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > UINT32_MAX) {
+      throw new Error(`The transaction ${field} is not a valid ledger index.`);
+    }
+  }
+  const fee = tx.Fee;
+  if (typeof fee !== "string" || !DROPS.test(fee)) throw new Error("The transaction Fee is not a whole number of drops.");
+  const limit = options?.maxFeeDrops ?? DEFAULT_MAX_FEE_DROPS;
+  if (!["bigint", "number", "string"].includes(typeof limit) || !DROPS.test(String(limit))) {
+    throw new Error("maxFeeDrops is not a whole number of drops.");
+  }
+  if (BigInt(fee) > BigInt(limit)) throw new Error("The transaction Fee exceeds the fee limit (maxFeeDrops).");
+  try {
+    // xrpl.js's own per-type rules (required fields, field types). On a
+    // copy: it may normalise what it is given.
+    quietly(() => validate(toPlain(tx) as Record<string, unknown>));
+  } catch {
+    throw new Error(NOT_VALID);
+  }
+  return tx;
+};
+
+/**
+ * xrpl.js reports some problems with `console.warn` and quotes the input
+ * in them. This library logs nothing: the dependency is run with its
+ * warnings switched off (both calls are synchronous).
+ */
+const quietly = <T>(run: () => T): T => {
+  const warn = console.warn;
+  console.warn = () => undefined;
+  try {
+    return run();
+  } finally {
+    console.warn = warn;
+  }
+};
+
+const HEX = /^(?:[0-9A-Fa-f]{2})+$/u;
+/** A decimal as the encoder itself writes one: no padding, lowercase exponent (hex text is uppercase). */
+const CANONICAL_DECIMAL = /^-?(?:0|[1-9]\d*)(?:\.\d*[1-9])?(?:e-?\d+)?$/u;
+/** 64-bit integers are written as hex in XRPL JSON and come back padded to 16 digits. */
+const UINT64_HEX = /^[0-9A-F]{16}$/u;
+const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/u;
+
+/** A decimal number as [sign, significant digits, power of ten], or null for anything else. */
+const decimalParts = (text: string): [string, string, number] | null => {
+  const match = DECIMAL.exec(text);
+  if (!match) return null;
+  const fraction = match[3] ?? "";
+  const digits = `${match[2] ?? ""}${fraction}`.replace(/^0+/u, "");
+  const trimmed = digits.replace(/0+$/u, "");
+  if (trimmed === "") return ["", "0", 0];
+  const exponent = Number(match[4] ?? "0") - fraction.length + (digits.length - trimmed.length);
+  if (!Number.isSafeInteger(exponent)) return null;
+  return [match[1] ?? "", trimmed, exponent];
+};
+
+/** Whether the encoded text is the given text, up to spelling that cannot change its meaning. */
+const sameText = (given: string, encoded: string): boolean => {
+  if (given === encoded) return true;
+  // Hex in another letter case; never another length (the codec drops the
+  // last digit of odd-length hex and reads short hex as a number).
+  if (HEX.test(given) && given.length === encoded.length && given.toUpperCase() === encoded.toUpperCase()) return true;
+  // A 64-bit integer given as shorter hex.
+  if (UINT64_HEX.test(encoded) && /^[0-9A-Fa-f]{1,16}$/u.test(given) && given.toUpperCase().padStart(16, "0") === encoded) return true;
+  // The same number written with trailing zeros or an exponent ("10.0" for
+  // "10"). Only against a decimal in the encoder's own spelling (hex that
+  // happens to read as a number, like "0E12", is not one), and not with
+  // leading zeros ("010" could be meant as something else than ten).
+  if (CANONICAL_DECIMAL.test(encoded) && !/^-?0\d/u.test(given)) {
+    const left = decimalParts(given);
+    const right = decimalParts(encoded);
+    if (left && right) return left[0] === right[0] && left[1] === right[1] && left[2] === right[2];
+  }
+  // An X-address without a tag is another spelling of its classic address.
+  if (isValidXAddress(given)) {
+    const decoded = xAddressToClassicAddress(given);
+    return decoded.tag === false && decoded.classicAddress === encoded;
+  }
+  return false;
+};
+
+/**
+ * The XRPL binary encoding is lenient: it skips some keys it does not know
+ * (any key not starting with an ASCII capital, such as "amount", "__proto__"
+ * or a look-alike that begins with an invisible character), and reads many
+ * values loosely ("0x10" or " 10" as an amount, "9e8" as the number 9, an
+ * empty string as the all-zero account, odd-length hex with its last digit
+ * dropped). The signed transaction would then differ from the object the
+ * caller looked at. So the encoded transaction is decoded again and
+ * compared with what was given: every key must be there, no key may have
+ * been added, and every value must be the same (up to hex letter case,
+ * equal decimal numbers and an untagged X-address).
+ *
+ * Two additions by the encoder are expected: `DestinationTag` next to a
+ * `Destination` given as a tagged X-address, and the signature fields.
+ * Path steps may carry rippled's informational `type` / `type_hex`.
+ */
+const assertEncodedAsGiven = (given: unknown, encoded: unknown, added: ReadonlySet<string>, inPaths = false): void => {
+  if (Array.isArray(given)) {
+    if (!Array.isArray(encoded) || encoded.length !== given.length) throw new Error(NOT_AS_GIVEN);
+    given.forEach((item, index) => assertEncodedAsGiven(item, encoded[index], NOTHING_ADDED, inPaths));
+    return;
+  }
+  if (isRecord(given)) {
+    if (!isRecord(encoded)) throw new Error(NOT_AS_GIVEN);
+    const expected = new Set<string>();
+    for (const key of Object.keys(given)) {
+      if (inPaths && (key === "type" || key === "type_hex")) continue;
+      let value = given[key];
+      if (key === "Destination" && typeof value === "string" && isValidXAddress(value)) {
+        // The one place a tagged X-address is taken apart: the tag must
+        // arrive as DestinationTag, and the caller must not also give one.
+        const decoded = xAddressToClassicAddress(value);
+        if (decoded.tag !== false) {
+          if (Object.hasOwn(given, "DestinationTag") || encoded.DestinationTag !== decoded.tag) throw new Error(NOT_AS_GIVEN);
+          expected.add("DestinationTag");
+          value = decoded.classicAddress;
+        }
+      }
+      if (!Object.hasOwn(encoded, key)) throw new Error(NOT_AS_GIVEN);
+      expected.add(key);
+      assertEncodedAsGiven(value, encoded[key], NOTHING_ADDED, inPaths || key === "Paths");
+    }
+    for (const key of Object.keys(encoded)) {
+      if (!expected.has(key) && !added.has(key)) throw new Error(NOT_AS_GIVEN);
+    }
+    return;
+  }
+  if (typeof given === "string" && typeof encoded === "string") {
+    if (!sameText(given, encoded)) throw new Error(NOT_AS_GIVEN);
+    return;
+  }
+  // Numbers and booleans as themselves; a string is never accepted for a number.
+  if (!Object.is(given, encoded)) throw new Error(NOT_AS_GIVEN);
+};
+
+const NOTHING_ADDED: ReadonlySet<string> = new Set();
+const SIGNATURE_FIELDS: ReadonlySet<string> = new Set(["SigningPubKey", "TxnSignature"]);
+
+/**
+ * Runs every check `signTransaction` runs except the signature itself, and
+ * returns the transaction exactly as it would be encoded and signed
+ * (canonical field values, X-addresses expanded, without the signature
+ * fields). Show this, not the input object, to whoever approves the
+ * signature.
+ */
+export const inspectTransaction = (
+  address: string,
+  transaction: Transaction,
+  options?: SignTransactionOptions,
+): Record<string, unknown> => {
+  if (typeof address !== "string" || !XRPL_CLASSIC_ADDRESS.test(address)) throw new Error("The address is not a classic XRPL address.");
+  const prepared = prepare(address, transaction, options);
+  let encoded: Record<string, unknown>;
+  try {
+    encoded = quietly(() => decode(encode(prepared as unknown as Transaction)));
+  } catch {
+    throw new Error(NOT_ENCODABLE);
+  }
+  assertEncodedAsGiven(prepared, encoded, NOTHING_ADDED);
+  return encoded;
+};
+
+/**
+ * Signs a fully prepared transaction as given, with the account's master
+ * key. Throws if it is for another account, is not prepared, pays a Fee
+ * above the cap, or would not be encoded as written. Regular keys and
+ * multi-signing are not supported.
+ */
+export const signTransaction = (
+  wallet: Wallet,
+  transaction: Transaction,
+  options?: SignTransactionOptions,
+): SignedTransaction => {
+  if (!isRecord(wallet) || typeof wallet.classicAddress !== "string") throw new Error("The wallet is not a wallet.");
+  const prepared = prepare(wallet.classicAddress, transaction, options);
+  let signed: SignedTransaction;
+  let encoded: Record<string, unknown>;
+  try {
+    const { hash, tx_blob: txBlob } = quietly(() => wallet.sign(toPlain(prepared) as Parameters<typeof wallet.sign>[0]));
+    signed = { hash, tx_blob: txBlob };
+    encoded = decode(txBlob);
+  } catch {
+    // The encoder's own message quotes the offending value; ours does not.
+    throw new Error(NOT_ENCODABLE);
+  }
+  assertEncodedAsGiven(prepared, encoded, SIGNATURE_FIELDS);
+  if (encoded.Account !== wallet.classicAddress || encoded.SigningPubKey !== wallet.publicKey) throw new Error(NOT_AS_GIVEN);
+  return signed;
+};
+
+/**
+ * Every ledger signing payload in xrpld (transactions "STX\0", multi-
+ * signatures "SMT\0", payment channel claims "CLM\0", batches "BCH\0",
+ * sponsor and counterparty signatures, validations, proposals, manifests)
+ * starts with a 4-byte hash prefix of three ASCII letters and a NUL byte,
+ * and ripple-keypairs signs those bytes the same way it signs a message.
+ * A message without NUL can therefore never be one of those payloads, so a
+ * "sign this text" request cannot be turned into a transaction signature.
+ * (Payloads signed without a prefix exist outside the ledger's transaction
+ * flow: validator list blobs, cross-chain witness attestations. Do not use
+ * an account key in those roles.)
+ */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
+
+/**
+ * The message must be a string: an array or object would pass the text checks
+ * through coercion and still be signed with its NUL bytes. Also refuses
+ * lone UTF-16 surrogates: UTF-8 encoding would turn them into U+FFFD, so
+ * the signed bytes would differ from the text shown.
+ */
+const isSafeMessage = (message: unknown): message is string =>
+  typeof message === "string" && message.length > 0 && !message.includes("\u0000") && !LONE_SURROGATE.test(message);
+
+/**
+ * Signs the UTF-8 bytes of `message` with the account key (ripple-keypairs).
+ * Refuses anything but a non-empty string without NUL (see isSafeMessage).
+ */
+export const signMessage = (wallet: Wallet, message: string): SignedMessage => {
+  if (!isRecord(wallet) || typeof wallet.privateKey !== "string") throw new Error("The wallet is not a wallet.");
+  if (!isSafeMessage(message)) throw new Error("The message is not text, is empty, contains a NUL character or is not well-formed.");
+  return {
+    message,
+    publicKey: wallet.publicKey,
+    signature: sign(utf8ToHex(message), wallet.privateKey),
+    signerAddress: wallet.classicAddress,
+  };
+};
+
+/** The two key encodings an XRPL account uses: Ed25519 ("ED" + 32 bytes) and compressed secp256k1. */
+const ACCOUNT_PUBLIC_KEY = /^(?:ED[0-9A-F]{64}|0[23][0-9A-F]{64})$/u;
+const UPPER_HEX = /^(?:[0-9A-F]{2})+$/u;
+
+/**
+ * Checks a signMessage result. The key must control `address`, or, when no
+ * address is given, the result's own `signerAddress`; with neither there
+ * is nothing to bind the signature to and the result is false. Only the
+ * canonical encodings signMessage produces are accepted (uppercase hex,
+ * account key formats). A message signMessage would refuse is never valid.
+ *
+ * True means the master key of that address signed the text. It does not
+ * consult the ledger: an account that disabled its master key still
+ * verifies, and a regular key never does.
+ */
+export const verifyMessage = (
+  signed: Pick<SignedMessage, "message" | "publicKey" | "signature"> & { signerAddress?: string },
+  address?: string,
+): boolean => {
+  try {
+    if (!isRecord(signed) || !isSafeMessage(signed.message)) return false;
+    const { publicKey, signature, signerAddress } = signed;
+    if (typeof publicKey !== "string" || !ACCOUNT_PUBLIC_KEY.test(publicKey)) return false;
+    if (typeof signature !== "string" || !UPPER_HEX.test(signature)) return false;
+    if (address === undefined && signerAddress === undefined) return false;
+    const keyAddress = deriveAddress(publicKey);
+    if (address !== undefined && keyAddress !== address) return false;
+    if (signerAddress !== undefined && keyAddress !== signerAddress) return false;
+    return verify(utf8ToHex(signed.message), signature, publicKey);
+  } catch {
+    return false;
+  }
+};
+
+/** Asked once per signature; return the account password. */
+export type PasswordProvider = (address: string) => Promise<string> | string;
+
+export interface VaultSigner {
+  readonly address: string;
+  signTransaction(transaction: Transaction, options?: SignTransactionOptions): Promise<SignedTransaction>;
+  signMessage(message: string): Promise<SignedMessage>;
+}
+
+/**
+ * A signer for one stored account. Every signature asks `getPassword`,
+ * decrypts the secret for that signature only and drops it afterwards.
+ * No network access: submit the returned `tx_blob` yourself.
+ */
+export const createVaultSigner = (vault: SeedVault, address: string, getPassword: PasswordProvider): VaultSigner => ({
+  address,
+  signTransaction: async (transaction, options) =>
+    vault.withWallet(address, await getPassword(address), (wallet) => signTransaction(wallet, transaction, options)),
+  signMessage: async (message) =>
+    vault.withWallet(address, await getPassword(address), (wallet) => signMessage(wallet, message)),
+});

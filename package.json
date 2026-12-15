@@ -1,0 +1,72 @@
+{
+  "name": "network-wallet-core",
+  "version": "0.1.0",
+  "description": "Headless XRPL key generation, encrypted storage and offline signing (PBKDF2-SHA-256 + AES-256-GCM, Web Crypto)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js",
+      "default": "./dist/node.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "network-wallet-core": "./dist/cli.js"
+  },
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XRPL-Lending-Network/network-wallet-core.git"
+  },
+  "homepage": "https://github.com/XRPL-Lending-Network/network-wallet-core#readme",
+  "bugs": {
+    "url": "https://github.com/XRPL-Lending-Network/network-wallet-core/issues"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "docs"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@noble/curves": "1.9.7",
+    "@scure/bip32": "1.7.0",
+    "@scure/bip39": "1.6.0",
+    "ripple-keypairs": "2.0.0",
+    "xrpl": "4.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "fake-indexeddb": "6.0.1",
+    "typescript": "^5.9.0",
+    "vitest": "5.1.2"
+  },
+  "keywords": [
+    "xrpl",
+    "xrp-ledger",
+    "wallet",
+    "keystore",
+    "signing",
+    "bip39",
+    "encryption"
+  ]
+}

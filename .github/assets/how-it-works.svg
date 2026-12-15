@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 500" width="1280" height="500" role="img" aria-label="How it works: secret in, encrypt, store, sign offline">
+  <title>How it works: secret in, encrypt, store, sign offline</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0A0F1E"/><stop offset="1" stop-color="#0F1B33"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5EEAD4"/><stop offset="1" stop-color="#60A5FA"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#5EEAD4" stop-opacity="0.22"/><stop offset="1" stop-color="#5EEAD4" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#FFFFFF" fill-opacity="0.05"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="500" rx="20" fill="url(#bg)"/>
+  <rect width="1280" height="500" rx="20" fill="url(#dots)"/>
+  <text x="56" y="62" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" letter-spacing="3" fill="#5EEAD4">HOW IT WORKS</text>
+  <text x="56" y="100" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="30" font-weight="700" fill="#F8FAFC">How a secret becomes a signature</text>
+  <rect x="56" y="136" width="262" height="250" rx="16" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <rect x="56" y="136" width="262" height="4" rx="2" fill="url(#accent)"/>
+  <text x="80" y="182" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" fill="#5EEAD4">01</text>
+  <text x="80" y="218" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="24" font-weight="700" fill="#F8FAFC">Secret in</text>
+  <text x="80" y="256" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">Family seed</text>
+  <text x="80" y="281" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">BIP-39 mnemonic</text>
+  <text x="80" y="306" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">Hex private key</text>
+  <text x="80" y="331" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">Xaman Secret Numbers</text>
+  <text x="80" y="356" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">or generate a new one</text>
+  <line x1="324" y1="261.0" x2="344" y2="261.0" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2"/><path d="M342 255.0 L352 261.0 L342 267.0" fill="none" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="358" y="136" width="262" height="250" rx="16" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <rect x="358" y="136" width="262" height="4" rx="2" fill="url(#accent)"/>
+  <text x="382" y="182" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" fill="#5EEAD4">02</text>
+  <text x="382" y="218" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="24" font-weight="700" fill="#F8FAFC">Encrypt</text>
+  <text x="382" y="256" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">PBKDF2-SHA-256</text>
+  <text x="382" y="281" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">600,000 iterations</text>
+  <text x="382" y="306" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">AES-256-GCM</text>
+  <text x="382" y="331" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">fresh salt and IV</text>
+  <text x="382" y="356" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">address bound as AAD</text>
+  <line x1="626" y1="261.0" x2="646" y2="261.0" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2"/><path d="M644 255.0 L654 261.0 L644 267.0" fill="none" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="660" y="136" width="262" height="250" rx="16" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <rect x="660" y="136" width="262" height="4" rx="2" fill="url(#accent)"/>
+  <text x="684" y="182" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" fill="#5EEAD4">03</text>
+  <text x="684" y="218" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="24" font-weight="700" fill="#F8FAFC">Store</text>
+  <text x="684" y="256" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">IndexedDB (browser)</text>
+  <text x="684" y="281" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">JSON file (Node)</text>
+  <text x="684" y="306" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">memory (tests)</text>
+  <text x="684" y="331" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">only ciphertext</text>
+  <text x="684" y="356" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">is ever persisted</text>
+  <line x1="928" y1="261.0" x2="948" y2="261.0" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2"/><path d="M946 255.0 L956 261.0 L946 267.0" fill="none" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="962" y="136" width="262" height="250" rx="16" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <rect x="962" y="136" width="262" height="4" rx="2" fill="url(#accent)"/>
+  <text x="986" y="182" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" fill="#5EEAD4">04</text>
+  <text x="986" y="218" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="24" font-weight="700" fill="#F8FAFC">Sign offline</text>
+  <text x="986" y="256" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">unlock for one call</text>
+  <text x="986" y="281" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">transactions: tx_blob</text>
+  <text x="986" y="306" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">UTF-8 messages</text>
+  <text x="986" y="331" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">key dropped after use</text>
+  <text x="986" y="356" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#A8B3C7">nothing is sent</text>
+  <rect x="56" y="414" width="1168" height="46" rx="23" fill="#5EEAD4" fill-opacity="0.08" stroke="#5EEAD4" stroke-opacity="0.35"/>
+  <text x="640" y="443" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#CFFAF3">The library opens no network connection and writes no logs. You submit the signed blob with any client.</text>
+  <rect x="0.75" y="0.75" width="1278.5" height="498.5" rx="19.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.5"/>
+</svg>

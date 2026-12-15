@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="Network Wallet Core: headless XRPL keystore">
+  <title>Network Wallet Core: headless XRPL keystore</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0A0F1E"/><stop offset="1" stop-color="#0F1B33"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5EEAD4"/><stop offset="1" stop-color="#60A5FA"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#5EEAD4" stop-opacity="0.22"/><stop offset="1" stop-color="#5EEAD4" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#FFFFFF" fill-opacity="0.05"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="640" rx="0" fill="url(#bg)"/>
+  <rect width="1280" height="640" rx="0" fill="url(#dots)"/>
+  <circle cx="1030" cy="320.0" r="287.5" fill="url(#glow)"/>
+  <circle cx="1030" cy="320.0" r="165.0" fill="#0B1326" stroke="url(#accent)" stroke-width="3.75"/>
+  <circle cx="1030" cy="320.0" r="140.0" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.875"/>
+  <line x1="1177.5" y1="320.0" x2="1192.5" y2="320.0" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1176.2" y1="339.3" x2="1186.2" y2="340.6" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1172.5" y1="358.2" x2="1182.1" y2="360.8" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1166.3" y1="376.4" x2="1175.5" y2="380.3" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1157.7" y1="393.8" x2="1170.7" y2="401.2" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1147.0" y1="409.8" x2="1155.0" y2="415.9" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1134.3" y1="424.3" x2="1141.4" y2="431.4" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1119.8" y1="437.0" x2="1125.9" y2="445.0" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1103.8" y1="447.7" x2="1111.2" y2="460.7" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1086.4" y1="456.3" x2="1090.3" y2="465.5" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1068.2" y1="462.5" x2="1070.8" y2="472.1" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1049.3" y1="466.2" x2="1050.6" y2="476.2" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1030.0" y1="467.5" x2="1030.0" y2="482.5" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1010.7" y1="466.2" x2="1009.4" y2="476.2" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="991.8" y1="462.5" x2="989.2" y2="472.1" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="973.6" y1="456.3" x2="969.7" y2="465.5" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="956.2" y1="447.7" x2="948.8" y2="460.7" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="940.2" y1="437.0" x2="934.1" y2="445.0" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="925.7" y1="424.3" x2="918.6" y2="431.4" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="913.0" y1="409.8" x2="905.0" y2="415.9" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="902.3" y1="393.8" x2="889.3" y2="401.2" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="893.7" y1="376.4" x2="884.5" y2="380.3" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="887.5" y1="358.2" x2="877.9" y2="360.8" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="883.8" y1="339.3" x2="873.8" y2="340.6" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="882.5" y1="320.0" x2="867.5" y2="320.0" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="883.8" y1="300.7" x2="873.8" y2="299.4" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="887.5" y1="281.8" x2="877.9" y2="279.2" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="893.7" y1="263.6" x2="884.5" y2="259.7" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="902.3" y1="246.2" x2="889.3" y2="238.8" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="913.0" y1="230.2" x2="905.0" y2="224.1" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="925.7" y1="215.7" x2="918.6" y2="208.6" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="940.2" y1="203.0" x2="934.1" y2="195.0" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="956.2" y1="192.3" x2="948.7" y2="179.3" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="973.6" y1="183.7" x2="969.7" y2="174.5" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="991.8" y1="177.5" x2="989.2" y2="167.9" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1010.7" y1="173.8" x2="1009.4" y2="163.8" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1030.0" y1="172.5" x2="1030.0" y2="157.5" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1049.3" y1="173.8" x2="1050.6" y2="163.8" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1068.2" y1="177.5" x2="1070.8" y2="167.9" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1086.4" y1="183.7" x2="1090.3" y2="174.5" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1103.8" y1="192.3" x2="1111.2" y2="179.3" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1119.8" y1="203.0" x2="1125.9" y2="195.0" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1134.3" y1="215.7" x2="1141.4" y2="208.6" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1147.0" y1="230.2" x2="1155.0" y2="224.1" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1157.7" y1="246.2" x2="1170.7" y2="238.7" stroke="#5EEAD4" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1166.3" y1="263.6" x2="1175.5" y2="259.7" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1172.5" y1="281.8" x2="1182.1" y2="279.2" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1176.2" y1="300.7" x2="1186.2" y2="299.4" stroke="#5EEAD4" stroke-opacity="0.35" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="1203.2" cy="391.8" r="8.75" fill="#0B1326" stroke="#60A5FA" stroke-opacity="0.7" stroke-width="2.5"/>
+  <circle cx="1101.8" cy="493.2" r="8.75" fill="#0B1326" stroke="#60A5FA" stroke-opacity="0.7" stroke-width="2.5"/>
+  <circle cx="958.2" cy="493.2" r="8.75" fill="#0B1326" stroke="#60A5FA" stroke-opacity="0.7" stroke-width="2.5"/>
+  <circle cx="856.8" cy="391.8" r="8.75" fill="#0B1326" stroke="#60A5FA" stroke-opacity="0.7" stroke-width="2.5"/>
+  <circle cx="856.8" cy="248.2" r="8.75" fill="#0B1326" stroke="#60A5FA" stroke-opacity="0.7" stroke-width="2.5"/>
+  <circle cx="958.2" cy="146.8" r="8.75" fill="#0B1326" stroke="#60A5FA" stroke-opacity="0.7" stroke-width="2.5"/>
+  <circle cx="1101.8" cy="146.8" r="8.75" fill="#0B1326" stroke="#60A5FA" stroke-opacity="0.7" stroke-width="2.5"/>
+  <circle cx="1203.2" cy="248.2" r="8.75" fill="#0B1326" stroke="#60A5FA" stroke-opacity="0.7" stroke-width="2.5"/>
+  <line x1="1030" y1="320.0" x2="1030.0" y2="205.0" stroke="#5EEAD4" stroke-width="11.25" stroke-linecap="round"/>
+  <circle cx="1030.0" cy="205.0" r="13.75" fill="#0B1326" stroke="url(#accent)" stroke-width="3.75"/>
+  <line x1="1030" y1="320.0" x2="1129.6" y2="377.5" stroke="#5EEAD4" stroke-width="11.25" stroke-linecap="round"/>
+  <circle cx="1129.6" cy="377.5" r="13.75" fill="#0B1326" stroke="url(#accent)" stroke-width="3.75"/>
+  <line x1="1030" y1="320.0" x2="930.4" y2="377.5" stroke="#5EEAD4" stroke-width="11.25" stroke-linecap="round"/>
+  <circle cx="930.4" cy="377.5" r="13.75" fill="#0B1326" stroke="url(#accent)" stroke-width="3.75"/>
+  <circle cx="1030" cy="320.0" r="47.5" fill="#0B1326" stroke="url(#accent)" stroke-width="5.0"/>
+  <circle cx="1030" cy="311.25" r="11.25" fill="url(#accent)"/>
+  <path d="M1023.75 317.5 L1036.25 317.5 L1040.0 342.5 L1020.0 342.5 Z" fill="url(#accent)"/>
+  <text x="72" y="216" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="15" letter-spacing="3" fill="#5EEAD4">HEADLESS XRPL KEYSTORE</text>
+  <text x="70" y="294" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="68" font-weight="700" letter-spacing="-1.5" fill="#F8FAFC">Network Wallet Core</text>
+  <text x="72" y="344" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="24" fill="#94A3B8">Generate, encrypt and sign offline.</text>
+  <text x="72" y="378" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="24" fill="#94A3B8">No UI, no network, no telemetry.</text>
+  <rect x="72" y="412" width="123" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.16"/>
+  <text x="133" y="434" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" fill="#CBD5E1">AES-256-GCM</text>
+  <rect x="206.6" y="412" width="123" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.16"/>
+  <text x="268" y="434" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" fill="#CBD5E1">PBKDF2 600k</text>
+  <rect x="341.2" y="412" width="191" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.16"/>
+  <text x="437" y="434" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" fill="#CBD5E1">Ed25519 + secp256k1</text>
+  <rect x="544.6" y="412" width="148" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.16"/>
+  <text x="619" y="434" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" fill="#CBD5E1">Node + browser</text>
+  <rect x="0.75" y="0.75" width="1278.5" height="638.5" rx="0" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.5"/>
+</svg>

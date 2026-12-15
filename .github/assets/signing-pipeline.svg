@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400" role="img" aria-label="Signing pipeline: copy, rules, validate, encode, decode, compare, sign">
+  <title>Signing pipeline: copy, rules, validate, encode, decode, compare, sign</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0A0F1E"/><stop offset="1" stop-color="#0F1B33"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5EEAD4"/><stop offset="1" stop-color="#60A5FA"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#5EEAD4" stop-opacity="0.22"/><stop offset="1" stop-color="#5EEAD4" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#FFFFFF" fill-opacity="0.05"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="400" rx="20" fill="url(#bg)"/>
+  <rect width="1280" height="400" rx="20" fill="url(#dots)"/>
+  <text x="56" y="62" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" letter-spacing="3" fill="#5EEAD4">SIGNING PIPELINE</text>
+  <text x="56" y="100" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="30" font-weight="700" fill="#F8FAFC">What is signed is what was given</text>
+  <rect x="56" y="140" width="128" height="84" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <text x="120.0" y="178" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Your</text>
+  <text x="120.0" y="201" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" fill="#A8B3C7">transaction</text>
+  <line x1="186" y1="182" x2="194" y2="182" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2"/><path d="M192 176 L202 182 L192 188" fill="none" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="204" y="140" width="128" height="84" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <text x="268.0" y="178" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Plain</text>
+  <text x="268.0" y="201" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" fill="#A8B3C7">deep copy</text>
+  <line x1="334" y1="182" x2="342" y2="182" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2"/><path d="M340 176 L350 182 L340 188" fill="none" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="352" y="140" width="128" height="84" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <text x="416.0" y="178" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Signing</text>
+  <text x="416.0" y="201" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" fill="#A8B3C7">rules</text>
+  <line x1="482" y1="182" x2="490" y2="182" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2"/><path d="M488 176 L498 182 L488 188" fill="none" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="500" y="140" width="128" height="84" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <text x="564.0" y="178" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">xrpl.js</text>
+  <text x="564.0" y="201" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" fill="#A8B3C7">validate</text>
+  <line x1="630" y1="182" x2="638" y2="182" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2"/><path d="M636 176 L646 182 L636 188" fill="none" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="648" y="140" width="128" height="84" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <text x="712.0" y="178" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Encode</text>
+  <text x="712.0" y="201" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" fill="#A8B3C7">to binary</text>
+  <line x1="778" y1="182" x2="786" y2="182" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2"/><path d="M784 176 L794 182 L784 188" fill="none" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="796" y="140" width="128" height="84" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <text x="860.0" y="178" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Decode</text>
+  <text x="860.0" y="201" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" fill="#A8B3C7">again</text>
+  <line x1="926" y1="182" x2="934" y2="182" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2"/><path d="M932 176 L942 182 L932 188" fill="none" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="944" y="140" width="128" height="84" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <text x="1008.0" y="178" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Compare</text>
+  <text x="1008.0" y="201" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" fill="#A8B3C7">with input</text>
+  <line x1="1074" y1="182" x2="1082" y2="182" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2"/><path d="M1080 176 L1090 182 L1080 188" fill="none" stroke="#5EEAD4" stroke-opacity="0.8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="1092" y="140" width="128" height="84" rx="14" fill="url(#accent)"/>
+  <text x="1156.0" y="190" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#06121F">Sign</text>
+  <line x1="416.0" y1="224" x2="416.0" y2="248" stroke="#60A5FA" stroke-opacity="0.7" stroke-width="1.5" stroke-dasharray="3 4"/>
+  <text x="416.0" y="268" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#93C5FD">Account, Fee cap,</text>
+  <text x="416.0" y="287" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#93C5FD">Sequence, LastLedgerSequence</text>
+  <line x1="1008.0" y1="224" x2="1008.0" y2="248" stroke="#60A5FA" stroke-opacity="0.7" stroke-width="1.5" stroke-dasharray="3 4"/>
+  <text x="1008.0" y="268" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#93C5FD">every key present, none added,</text>
+  <text x="1008.0" y="287" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" fill="#93C5FD">every value the same</text>
+  <rect x="56" y="316" width="1168" height="46" rx="23" fill="#F87171" fill-opacity="0.08" stroke="#F87171" stroke-opacity="0.4"/>
+  <text x="640" y="345" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" fill="#FECACA">Any difference at any step: a fixed error is thrown and nothing is signed.</text>
+  <rect x="0.75" y="0.75" width="1278.5" height="398.5" rx="19.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.5"/>
+</svg>

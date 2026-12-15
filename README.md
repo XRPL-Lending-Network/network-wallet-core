@@ -1,0 +1,351 @@
+<p align="center">
+  <img src=".github/assets/banner.svg" alt="network-wallet-core: headless XRPL keystore. Generate, encrypt and sign offline." width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/XRPL-Lending-Network/network-wallet-core/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/XRPL-Lending-Network/network-wallet-core/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0B1326"></a>
+  <a href="LICENSE"><img alt="License: ISC" src="https://img.shields.io/badge/license-ISC-5EEAD4?style=flat-square&labelColor=0B1326"></a>
+  <img alt="Node 22 or newer" src="https://img.shields.io/badge/node-%3E%3D22-5EEAD4?style=flat-square&labelColor=0B1326">
+  <img alt="ESM only" src="https://img.shields.io/badge/module-ESM-60A5FA?style=flat-square&labelColor=0B1326">
+  <img alt="TypeScript types included" src="https://img.shields.io/badge/types-included-60A5FA?style=flat-square&labelColor=0B1326">
+  <img alt="Opens no network connection" src="https://img.shields.io/badge/network-none-F8FAFC?style=flat-square&labelColor=0B1326">
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> &nbsp;|&nbsp;
+  <a href="#quick-start">Quick start</a> &nbsp;|&nbsp;
+  <a href="#signing-rules">Signing rules</a> &nbsp;|&nbsp;
+  <a href="#cli">CLI</a> &nbsp;|&nbsp;
+  <a href="#formats">Formats</a> &nbsp;|&nbsp;
+  <a href="#limits">Limits</a> &nbsp;|&nbsp;
+  <a href="docs/threat-model.md">Threat model</a>
+</p>
+
+# Network Wallet Core
+
+`network-wallet-core` is headless XRPL key management: generate or import an account, keep its secret
+encrypted at rest, and sign transactions and messages offline. No UI, no
+network access, no telemetry.
+
+| Capability | Details |
+| --- | --- |
+| Generate | Ed25519 (default) or secp256k1 family seeds from 128 bits of Web Crypto randomness. |
+| Import | Family seed, BIP-39 mnemonic (optional passphrase, path `m/44'/144'/0'/0/0`), raw hex private key, or Xaman Secret Numbers (XLS-12). |
+| Store | AES-256-GCM under a key derived with PBKDF2-SHA-256 (600,000 iterations), with a fresh salt and IV per encryption and the address bound as additional data. Only the encrypted container is persisted. |
+| Sign | Prepared transactions (`tx_blob` + hash, identical to xrpl.js) and UTF-8 messages, with a verifier for message signatures. |
+| Backup | A single JSON file with the encrypted container; it is checked to decrypt and to control its address before it is imported. |
+| Stores | IndexedDB (browser), a JSON file (Node), or memory (tests). |
+
+The code comes from the browser wallet of the XRPL Lending Network web app
+(<https://xrpl-lending.network>) and keeps its formats byte for byte: a backup
+exported there opens here, and the other way round.
+
+<p align="center">
+  <img src=".github/assets/how-it-works.svg" alt="How it works: a secret is imported or generated, encrypted with PBKDF2 and AES-256-GCM, stored as ciphertext, and unlocked only to sign offline." width="100%">
+</p>
+
+## Install
+
+```sh
+npm install network-wallet-core
+```
+
+Node 22 or newer. In the browser, any environment with Web Crypto and
+IndexedDB. The package is ESM-only.
+
+| Entry point | Use it in | Adds |
+| --- | --- | --- |
+| `network-wallet-core` | browser, Node | vault, secrets, signing, IndexedDB and memory stores |
+| `network-wallet-core/node` | Node | everything above plus the JSON file store |
+
+## Quick start
+
+```ts
+import { createFileStore, createSeedVault, createVaultSigner, generateLocalWalletSecret } from "network-wallet-core/node";
+
+declare function askUserForPassword(): Promise<string>;
+
+const vault = createSeedVault(createFileStore("./vault.json"));
+
+const secret = await generateLocalWalletSecret();
+const { address } = await vault.save(secret, "a long password");
+
+const signer = createVaultSigner(vault, address, () => askUserForPassword());
+const { tx_blob, hash } = await signer.signTransaction({
+  TransactionType: "AccountSet",
+  Account: address,
+  Fee: "12",
+  Sequence: 1,
+  LastLedgerSequence: 1000,
+});
+// Submit tx_blob with any client, e.g. xrpl.js `client.submit(tx_blob)`.
+```
+
+In the browser, import from `network-wallet-core` and use
+`createIndexedDbStore()`.
+
+`vault.withWallet(address, password, use)` decrypts the secret only for the
+duration of `use` and drops it afterwards. Do not keep the wallet object
+outside the callback.
+
+## Signing rules
+
+<p align="center">
+  <img src=".github/assets/signing-pipeline.svg" alt="Signing pipeline: plain deep copy, signing rules, xrpl.js validate, encode, decode, compare with the input, then sign. Any difference means nothing is signed." width="100%">
+</p>
+
+- Signing is offline: the transaction must already have `Fee` (a string of
+  drops), `Sequence` and `LastLedgerSequence` (integers). Prepare it with
+  `client.autofill(tx)` from xrpl.js or your own node, then sign. `null` counts
+  as missing. The caller chooses the `LastLedgerSequence` window.
+- A `Fee` above 1 XRP is refused unless `maxFeeDrops` allows it.
+- `Account` must be the signer's classic address, or its X-address without a
+  tag; when it is missing, the signer's address is used. Only the master key
+  signs; regular keys and multi-signing are not supported. A transaction
+  that already has `TxnSignature` or `Signers` is refused; `SigningPubKey` is
+  always the signer's.
+- The transaction must be plain JSON data (no getters, class instances or
+  inherited keys); the library works on its own deep copy. It must pass
+  xrpl.js `validate` for its type.
+- What is signed is what was given. The XRPL binary encoding is lenient: it
+  skips keys it does not know when they do not start with a capital letter
+  (`amount`, `__proto__`, a look-alike starting with an invisible character)
+  and reads values loosely (`"0x10"` as an amount, `"9e8"` as the number 9,
+  odd-length hex with the last digit dropped, an empty string as the all-zero
+  account). So the encoded transaction is decoded again and compared with the
+  input: every key must be there, none may have been added, and every value
+  must be the same. Allowed differences: hex letter case, equal decimal
+  numbers (`"10.0"` for `"10"`), a 64-bit integer field given as shorter hex
+  (`"740"` for `"0000000000000740"`), an untagged X-address for its classic
+  address, a tagged X-address in `Destination` (it becomes `Destination` +
+  `DestinationTag`), and rippled's informational `type` / `type_hex` in path
+  steps. Top-level `null` fields count as absent. Anything else: nothing is
+  signed.
+- `inspectTransaction(address, tx)` runs every one of these checks without a
+  key and returns the transaction as it will be encoded (X-addresses
+  expanded, values canonical). Show that, not the input object, to whoever
+  approves.
+- The library does not check `NetworkID` or which network an address belongs
+  to, and it does not judge the content of a transaction. Fields the XRPL
+  protocol itself leaves outside the signature (for example `BatchSigners`)
+  are carried as given.
+- xrpl.js prints warnings that quote the input for some transactions; they
+  are switched off while the library calls it.
+- `signMessage` signs only a non-empty string without NUL and without lone
+  UTF-16 surrogates. Every ledger signing payload (transactions `STX\0`,
+  multi-signatures `SMT\0`, payment channel claims `CLM\0`, batches `BCH\0`,
+  and the others in xrpld's hash prefix list) starts with three letters and a
+  NUL, so a message signature can never double as one of them.
+- `verifyMessage(result, address)` is true only when the key controls
+  `address` (or, without `address`, the result's own `signerAddress`; with
+  neither it is false) and key and signature are in their canonical form. It
+  proves that the master key of that address signed the text. It does not
+  consult the ledger: an account that disabled its master key still verifies.
+
+## Importing secrets
+
+- A family seed uses the algorithm its encoding names: `sEd...` is Ed25519,
+  any other `s...` is secp256k1 (as in rippled). xrpl.js `Wallet.fromSeed`
+  defaults to Ed25519 for both; for an `s...` seed used that way pass
+  `algorithm: "ed25519"`. `save` returns the address: compare it with the
+  account you expect before funding it.
+- A raw hex key without a prefix is secp256k1; `ED` + 64 hex digits is
+  Ed25519.
+- `reveal` shows a mnemonic's passphrase on a second line as a JSON string
+  (`passphrase: "..."`), so spaces at its ends are visible.
+
+## Errors
+
+| Code | Meaning |
+| --- | --- |
+| `decrypt-failed` | Wrong password, or the container was changed. |
+| `invalid-container` | A container, backup, vault file or address is not in the expected form. |
+| `invalid-secret` | The secret is not a valid seed, mnemonic, key or Secret Numbers. |
+| `exists` | A record for this address is already stored. |
+| `not-found` | No record for this address. |
+| `conflict` | The record changed since it was read; retry. |
+| `storage-unavailable` | The store or Web Crypto could not do the work. |
+| `weak-password` | The new password is too short, empty or not well-formed text. |
+
+Vault and store failures are `SeedVaultError` with one of the codes
+`decrypt-failed`, `invalid-container`, `invalid-secret`, `exists`,
+`not-found`, `conflict`, `storage-unavailable`, `weak-password`. Their
+messages are fixed per code and never contain the password, the secret, key
+material or ciphertext, so they are safe to log. A new password that is not
+a non-empty, well-formed string is `weak-password` (on unlock a wrong-typed
+password is `decrypt-failed`, like any wrong password); an address that is
+not a classic address string is `invalid-container`. Functions handed
+something that is not the documented type at all (for example `null` for a
+store record or a secret) fail with one of these codes as well; an exception
+thrown by the caller's own code (a callback, a getter) passes through.
+`storage-unavailable` from `save` or `importBackup` after the store accepted
+the write means the read-back check failed and the state is unknown: ask
+`has`.
+
+Signing input that breaks the rules above throws a plain `Error` with a fixed
+text that names the rule or the field (for example "The transaction has no
+LastLedgerSequence") and never quotes a value from the input. The texts do
+not say which field of a refused transaction differed: compare the input
+with `inspectTransaction`'s rules above.
+
+## CLI
+
+```sh
+npx network-wallet-core generate
+npx network-wallet-core import --type mnemonic       # words typed without echo
+npx network-wallet-core list
+npx network-wallet-core sign-tx rXXXX prepared-tx.json
+npx network-wallet-core sign-message rXXXX "hello"
+npx network-wallet-core export-backup rXXXX --out backup.json
+npx network-wallet-core import-backup backup.json
+```
+
+Run `npx network-wallet-core --help` for all commands.
+
+| Environment variable | Purpose |
+| --- | --- |
+| `NETWORK_WALLET_CORE` | Path of the vault file (default `~/.network-wallet-core.json`). |
+| `NETWORK_WALLET_CORE_PASSWORD` | Password, for automation. |
+| `NETWORK_WALLET_CORE_NEW_PASSWORD` | New password for `change-password`. |
+| `NETWORK_WALLET_CORE_MNEMONIC_PASSPHRASE` | BIP-39 passphrase for `import --type mnemonic`. |
+| `NETWORK_WALLET_CORE_NO_PROMPT` | Set to `1` to fail instead of asking on the terminal. |
+
+- The vault file defaults to `~/.network-wallet-core.json` (`--vault` or
+  `NETWORK_WALLET_CORE` to change it). A symlink or a non-regular file there is
+  refused.
+- Passwords and typed secrets are read from the terminal without echo, also
+  when stdin is redirected. A typed secret is one line. A line typed with
+  control keys in it (arrows, Tab, Escape) is refused rather than stored
+  without them. Secrets are never accepted as command-line arguments;
+  surplus arguments are refused.
+- For automation set `NETWORK_WALLET_CORE_PASSWORD` (and
+  `NETWORK_WALLET_CORE_NEW_PASSWORD` for `change-password`) and pipe the secret
+  into `import`. A mnemonic's BIP-39 passphrase is read from
+  `NETWORK_WALLET_CORE_MNEMONIC_PASSPHRASE` when that is set, and otherwise
+  asked for when the words are typed (not when they are piped); without it
+  the words restore another account, so compare the printed address.
+  `NETWORK_WALLET_CORE_NO_PROMPT=1` makes the CLI fail instead of asking on
+  the terminal. Environment variables are visible to other
+  processes of the same user.
+- `import --type seed --algorithm ed25519|secp256k1` overrides the algorithm
+  a seed's encoding names (see "Importing secrets").
+- `sign-tx` prints the transaction as it is encoded and signed (every field,
+  the transaction's own flags spelled out, anything outside printable ASCII
+  escaped) and asks for confirmation; `--yes` skips the question. `--max-fee <drops>` raises the
+  1 XRP fee limit.
+- `reveal` and `remove` need `--yes`; `remove` asks no password (anyone who
+  can run it can delete the file as well). `export-backup` never replaces an
+  existing file.
+- `verify-message` prints the address the signature was checked against
+  (`--address`, otherwise the one the file names) and the message.
+- Error messages are fixed texts: they do not repeat file contents, paths or
+  arguments. Everything printed has characters outside printable ASCII
+  escaped (`\uXXXX`), on stdout inside JSON strings, where it parses back to
+  the same text.
+
+## Formats
+
+Encrypted container (version 1):
+
+```json
+{
+  "cipher": "AES-256-GCM",
+  "ciphertext": "<base64, ciphertext + 16-byte tag>",
+  "iterations": 600000,
+  "iv": "<base64, 12 bytes>",
+  "kdf": "PBKDF2-SHA-256",
+  "salt": "<base64, 16 bytes>",
+  "version": 1
+}
+```
+
+The AES-GCM additional data is `xrpl-seed-vault:v1:<classic address>`, so a
+container moved to another address does not decrypt. The plaintext is the JSON
+of the secret (`{"v":1,"kind":"seed","seed":"..."}`, `"mnemonic"` with
+`passphrase` and `words`, or `"hex"` with `privateKey`). Containers must have
+exactly these keys; iterations must be within 600,000..10,000,000.
+
+A backup file is `{"format":"xrpl-seed-vault-backup","version":1,"address":"r...","container":{...}}`
+(at most 16 KiB; other top-level keys are ignored).
+`test/fixtures/backup-v1.json` in the repository is a pinned example
+(throwaway key, password `fixture password, not secret`); the test suite
+fails if it stops opening.
+
+The Node vault file is
+`{"format":"xrpl-seed-vault-file","version":1,"records":{"r...":{...}}}`
+(at most 4 MiB, exactly these top-level keys, records keyed by classic
+address). The file is checked as a whole: one unacceptable record makes
+every operation fail with `invalid-container` instead of being skipped. A
+write that would take the file past the limit fails with
+`storage-unavailable` and changes nothing.
+
+## Limits
+
+- JavaScript strings are immutable: dropping a secret lets it be collected but
+  does not erase the memory it used. Byte buffers the library owns (decrypted
+  plaintext, entropy, BIP-39 seed, private keys and chain codes of BIP-32
+  nodes, raw hex key bytes, piped CLI input) are zeroed; strings, big-integer
+  scalars and copies made inside dependencies are not under its control.
+- The password is the only protection of a stolen container. Use a long one;
+  `save` and `changePassword` refuse fewer than 8 characters unless
+  `allowWeakPassword` is set, and always refuse an empty one. Passwords are
+  used as typed, without Unicode normalisation (as in the web app), so the
+  same visible password entered in a different normalisation form will not
+  decrypt.
+- Changing the password does not revoke older copies of the container
+  (backups, the `previous` value `changePassword` returns): they still open
+  with the old password.
+- File store: writers hold a lock file (with a random token), refresh it
+  while they work, and break only a lock untouched for 15 seconds (or dated
+  that far in the future). Before replacing the file a writer checks that the
+  lock and the file are still what it saw, and fails with `conflict`
+  otherwise, so a broken lock does not make it overwrite another writer's
+  records (the threat model names the remaining window); retry on
+  `conflict`. A writer that cannot get the lock within 20 seconds fails with
+  `storage-unavailable`; the lock is not fair, so under heavy contention one
+  writer can wait several seconds. Something that is not a regular file at
+  `<file>.lock` is refused. Reads take no lock and create nothing. On Windows
+  a file cannot be replaced while it is open, so readers wait briefly while
+  a live writer holds the lock and writers retry the swap for up to 5
+  seconds; processes that poll the vault in a tight loop still slow writers
+  down. Leftover `<file>.<12 hex>.tmp` and `.stale` files older than a minute are
+  removed after a write. File mode 0600 applies on POSIX, and 0700 to a
+  directory the store creates itself; on Windows the file inherits the
+  folder's access rules.
+- IndexedDB store: it uses the same database name as the web app, so on the
+  web app's own origin both see the same records. Fields another version of
+  the app keeps next to a container are preserved.
+- Message signatures are plain signatures over the UTF-8 text, with no
+  application prefix: a verifier must check that the text names its own
+  purpose (domain, nonce, expiry), or a signature collected for one service
+  can be shown to another. Do not use an account key as a validator,
+  validator-list publisher or cross-chain witness key: those roles sign
+  payloads without a hash prefix.
+- Dependencies: the five direct ones (`xrpl`, `ripple-keypairs`,
+  `@noble/curves`, `@scure/bip32`, `@scure/bip39`) are pinned to exact
+  versions, but they bring their own dependencies through version ranges
+  (`ripple-binary-codec`, `ripple-address-codec`, `@xrplf/isomorphic`,
+  `@noble/hashes`, `@scure/base`, `bignumber.js`, `ws` and others). Commit a
+  lockfile in your application. Importing `xrpl` loads its client code, but
+  this library opens no connection.
+
+## Development
+
+```sh
+npm install
+npm test
+npm run typecheck
+npm run build
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for reporting and
+[docs/threat-model.md](docs/threat-model.md) for what the library protects
+against and what it does not.
+
+## License
+
+[ISC](LICENSE), the same license as xrpl.js.
