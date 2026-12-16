@@ -4,7 +4,7 @@ import { HARDENED_OFFSET, HDKey } from "@scure/bip32";
 import * as bip39 from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english";
 import { deriveKeypair, generateSeed } from "ripple-keypairs";
-import { decodeSeed, ECDSA, encodeSeed, Wallet } from "xrpl";
+import xrpl, { decodeSeed, encodeSeed, Wallet } from "xrpl";
 
 import { SeedVaultError } from "./errors.js";
 
@@ -233,7 +233,7 @@ export const generateLocalWalletSecret = async (options: GenerateOptions = {}): 
   try {
     crypto.getRandomValues(entropy);
     const { seed } = Wallet.fromEntropy(entropy, {
-      algorithm: algorithm === "secp256k1" ? ECDSA.secp256k1 : ECDSA.ed25519,
+      algorithm: algorithm === "secp256k1" ? xrpl.ECDSA.secp256k1 : xrpl.ECDSA.ed25519,
     });
     if (!seed) throw new SeedVaultError("storage-unavailable");
     return { kind: "seed", seed };
