@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 import { HDKey } from "@scure/bip32";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { classicAddressToXAddress, decode, ECDSA, Wallet, type Transaction } from "xrpl";
+import { classicAddressToXAddress, decode, ECDSA, Wallet } from "xrpl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { parseSeedVaultBackup, seedVaultBackupFileName, serializeSeedVaultBackup } from "../src/backup.js";
@@ -20,7 +20,7 @@ import {
   type LocalWalletImportInput,
   type LocalWalletSecret,
 } from "../src/secret.js";
-import { inspectTransaction, signMessage, signTransaction, verifyMessage } from "../src/signing.js";
+import { inspectTransaction, signMessage, signTransaction, verifyMessage, type PreparedTransaction } from "../src/signing.js";
 import type { SeedVaultStore } from "../src/store.js";
 import { createFileStore } from "../src/stores/file.js";
 import { createIndexedDbStore } from "../src/stores/indexeddb.js";
@@ -253,8 +253,8 @@ describe("messages", () => {
 
 describe("what is signed is what was given", () => {
   const wallet = key();
-  const payment = (extra: Record<string, unknown> = {}): Transaction =>
-    untyped<Transaction>({
+  const payment = (extra: Record<string, unknown> = {}): PreparedTransaction =>
+    untyped<PreparedTransaction>({
       TransactionType: "Payment",
       Account: wallet.classicAddress,
       Destination: DESTINATION,
@@ -264,7 +264,7 @@ describe("what is signed is what was given", () => {
       LastLedgerSequence: 50,
       ...extra,
     });
-  const both = (tx: Transaction) => [() => signTransaction(wallet, tx), () => inspectTransaction(wallet.classicAddress, tx)];
+  const both = (tx: PreparedTransaction) => [() => signTransaction(wallet, tx), () => inspectTransaction(wallet.classicAddress, tx)];
 
   it("refuses keys the XRPL encoding would silently skip", () => {
     // As JSON text, the way a transaction file arrives: "__proto__" is then an own key.
@@ -273,7 +273,7 @@ describe("what is signed is what was given", () => {
       '"amount":"5"',
     ];
     for (const extra of skipped) {
-      const tx = JSON.parse(`${JSON.stringify(payment()).slice(0, -1)},${extra}}`) as Transaction;
+      const tx = JSON.parse(`${JSON.stringify(payment()).slice(0, -1)},${extra}}`) as PreparedTransaction;
       for (const run of both(tx)) expect(run).toThrow(/would not carry as written/u);
     }
     const skippedKeys: Array<Record<string, unknown>> = [
@@ -337,7 +337,7 @@ describe("what is signed is what was given", () => {
     for (const run of both(payment({ Fee: null }))) expect(run).toThrow(/has no Fee/u);
     for (const run of both(payment({ Fee: "1".repeat(20) }))) expect(run).toThrow(/whole number/u);
     for (const tx of [undefined, null, [], "tx"]) {
-      for (const run of both(untyped<Transaction>(tx))) expect(run).toThrow(/not an object/u);
+      for (const run of both(untyped<PreparedTransaction>(tx))) expect(run).toThrow(/not an object/u);
     }
     expect(() => signTransaction(wallet, payment(), untyped({ maxFeeDrops: {} }))).toThrow(/maxFeeDrops/u);
   });
@@ -360,8 +360,8 @@ describe("the encoded transaction equals the given one", () => {
   const wallet = key();
   const A = wallet.classicAddress;
   const common = { Account: A, Fee: "12", Sequence: 1, LastLedgerSequence: 50 };
-  const tx = (fields: Record<string, unknown>) => untyped<Transaction>({ ...common, ...fields });
-  const both = (transaction: Transaction) => [() => signTransaction(wallet, transaction), () => inspectTransaction(A, transaction)];
+  const tx = (fields: Record<string, unknown>) => untyped<PreparedTransaction>({ ...common, ...fields });
+  const both = (transaction: PreparedTransaction) => [() => signTransaction(wallet, transaction), () => inspectTransaction(A, transaction)];
   const NFT = "A".repeat(64);
 
   it("refuses every value the encoder would read as something else", () => {
@@ -432,7 +432,7 @@ describe("the encoded transaction equals the given one", () => {
     };
     for (const run of both(tx({ TransactionType: "TrustSet", LimitAmount: live }))) expect(run).toThrow(/not plain JSON/u);
     const inherited = Object.assign(Object.create({ DestinationTag: 777 }) as object, { ...common, TransactionType: "Payment", Destination: DESTINATION, Amount: "1" });
-    for (const run of both(untyped<Transaction>(inherited))) expect(run).toThrow(/not plain JSON/u);
+    for (const run of both(untyped<PreparedTransaction>(inherited))) expect(run).toThrow(/not plain JSON/u);
     expect(() => inspectTransaction(untyped<string>({ toString: () => A }), tx({ TransactionType: "AccountSet" }))).toThrow(/classic XRPL address/u);
   });
 });
@@ -567,8 +567,8 @@ describe("signing edge cases and constructor arguments", () => {
   const wallet = key();
   const A = wallet.classicAddress;
   const common = { Account: A, Fee: "12", Sequence: 1, LastLedgerSequence: 50 };
-  const tx = (fields: Record<string, unknown>) => untyped<Transaction>({ ...common, ...fields });
-  const both = (transaction: Transaction) => [() => signTransaction(wallet, transaction), () => inspectTransaction(A, transaction)];
+  const tx = (fields: Record<string, unknown>) => untyped<PreparedTransaction>({ ...common, ...fields });
+  const both = (transaction: PreparedTransaction) => [() => signTransaction(wallet, transaction), () => inspectTransaction(A, transaction)];
 
   it("the dependency's warnings, which quote the input, are never printed", () => {
     const warn = vi.spyOn(console, "warn");
@@ -692,7 +692,7 @@ describe("checks that another check would otherwise hide", () => {
 
   it("a transaction with a number that is not finite is not plain data", () => {
     const wallet = key();
-    const tx = untyped<Transaction>({
+    const tx = untyped<PreparedTransaction>({
       TransactionType: "AccountSet",
       Account: wallet.classicAddress,
       Fee: "12",

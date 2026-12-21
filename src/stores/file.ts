@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { chmod, link, lstat, mkdir, open, readdir, rename, rm, utimes } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { SEED_VAULT_FILE_FORMAT, SEED_VAULT_FILE_VERSION, isClassicAddress } from "../constants.js";
 import { isSameSeedVaultContainer, parseSeedVaultContainer, type SeedVaultContainer } from "../container.js";
@@ -96,8 +96,10 @@ const serializeFile = (records: Map<string, SeedVaultContainer>): string => {
  * - The file is read and checked as a whole: one unacceptable record makes
  *   every operation fail with "invalid-container" rather than be skipped.
  */
-export const createFileStore = (path: string): SeedVaultStore => {
-  if (typeof path !== "string" || path === "") throw new SeedVaultError("storage-unavailable");
+export const createFileStore = (file: string): SeedVaultStore => {
+  if (typeof file !== "string" || file === "") throw new SeedVaultError("storage-unavailable");
+  // Resolved once: a relative path must keep naming the same file when the process changes directory.
+  const path = resolve(file);
   let queue: Promise<unknown> = Promise.resolve();
   const directory = dirname(path);
   const lockPath = `${path}.lock`;

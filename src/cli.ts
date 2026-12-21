@@ -6,7 +6,7 @@ import { join } from "node:path";
 import tty from "node:tty";
 import { parseArgs } from "node:util";
 
-import { parseTransactionFlags, type Transaction } from "xrpl";
+import xrpl from "xrpl";
 
 import { SEED_VAULT_PASSWORD_MINIMUM_LENGTH, XRPL_CLASSIC_ADDRESS } from "./constants.js";
 import { isSeedVaultError } from "./errors.js";
@@ -15,9 +15,10 @@ import {
   forgetLocalWalletSecret,
   generateLocalWalletSecret,
   type LocalWalletImportInput,
+  type LocalWalletSecret,
 } from "./secret.js";
 import { seedVaultBackupFileName } from "./backup.js";
-import { inspectTransaction, signMessage, signTransaction, verifyMessage } from "./signing.js";
+import { inspectTransaction, signMessage, signTransaction, verifyMessage, type PreparedTransaction } from "./signing.js";
 import { createFileStore } from "./stores/file.js";
 import { createSeedVault } from "./vault.js";
 
@@ -258,10 +259,67 @@ const ARGUMENTS: Record<string, number> = {
   "verify-message": 1,
 };
 
+/** The options each command reads; any other is refused, so a misplaced one is never silently ignored. */
+const OPTIONS: Record<string, readonly string[]> = {
+  "change-password": [],
+  "export-backup": ["out"],
+  generate: ["algorithm", "overwrite"],
+  import: ["algorithm", "overwrite", "type"],
+  "import-backup": ["overwrite"],
+  list: [],
+  remove: ["yes"],
+  reveal: ["yes"],
+  "sign-message": [],
+  "sign-tx": ["max-fee", "yes"],
+  "verify-message": ["address"],
+};
+
+/** Bits every transaction type shares. */
+const GLOBAL_FLAGS: Record<string, number> = { tfFullyCanonicalSig: 0x80000000, tfInnerBatchTxn: 0x40000000 };
+
+/**
+ * `Flags` with the names of its bits, taken from the flag list of this
+ * transaction type only (a number means different things in different
+ * types). Bits without a name are listed as such, never dropped.
+ */
+const describeFlags = (type: unknown, flags: unknown): unknown => {
+  if (typeof flags !== "number" || typeof type !== "string" || !Number.isInteger(flags) || flags <= 0) return flags;
+  const exported = xrpl as unknown as Record<string, unknown>;
+  const own = exported[type === "AccountSet" ? "AccountSetTfFlags" : `${type}Flags`];
+  const known: Record<string, unknown> = { ...(typeof own === "object" && own !== null ? own : {}), ...GLOBAL_FLAGS };
+  const names: string[] = [];
+  let rest = flags;
+  for (const [name, bit] of Object.entries(known)) {
+    if (typeof bit !== "number" || bit <= 0 || !name.startsWith("tf")) continue;
+    // Unsigned arithmetic: the top bit is a flag too.
+    if (((flags & bit) >>> 0) === bit >>> 0 && ((rest & bit) >>> 0) !== 0) {
+      names.push(name);
+      rest = (rest & ~bit) >>> 0;
+    }
+  }
+  if (rest !== 0) names.push(`unnamed 0x${rest.toString(16).toUpperCase().padStart(8, "0")}`);
+  return `${String(flags)} (${names.join(", ")})`;
+};
+
+/** The transaction as shown for approval: its own flags and those of the transactions inside a Batch, named. */
+const forDisplay = (shown: Record<string, unknown>): Record<string, unknown> => {
+  const display: Record<string, unknown> = { ...shown, Flags: describeFlags(shown.TransactionType, shown.Flags) };
+  if (shown.Flags === undefined) delete display.Flags;
+  if (Array.isArray(shown.RawTransactions)) {
+    display.RawTransactions = shown.RawTransactions.map((entry: unknown) => {
+      const inner = (entry as { RawTransaction?: unknown } | null)?.RawTransaction;
+      if (typeof inner !== "object" || inner === null) return entry;
+      return { ...(entry as object), RawTransaction: forDisplay(inner as Record<string, unknown>) };
+    });
+  }
+  return display;
+};
+
 const parseCommandLine = () => {
   try {
-    return parseArgs({
+    const parsed = parseArgs({
       allowPositionals: true,
+      tokens: true,
       options: {
         address: { type: "string" },
         algorithm: { type: "string" },
@@ -274,7 +332,16 @@ const parseCommandLine = () => {
         yes: { type: "boolean" },
       },
     });
-  } catch {
+    // The last value would win silently: a wrapper and its caller could then act on different vaults.
+    const seen = new Set<string>();
+    for (const token of parsed.tokens) {
+      if (token.kind !== "option") continue;
+      if (seen.has(token.name)) throw new CliError(`Option --${token.name} is given more than once.`);
+      seen.add(token.name);
+    }
+    return parsed;
+  } catch (error) {
+    if (error instanceof CliError) throw error;
     // parseArgs quotes the offending token, which could be a mistyped secret.
     throw new CliError(`Unknown or incomplete option.\n\n${USAGE}`);
   }
@@ -307,6 +374,11 @@ const main = async () => {
         ? "import takes no arguments: a secret is typed at the prompt or piped, never passed on the command line."
         : `${command}: too many arguments.`,
     );
+  }
+  // Checked before the vault is opened or any input is read.
+  const allowed = OPTIONS[command] ?? [];
+  for (const name of Object.keys(values)) {
+    if (name !== "vault" && name !== "help" && !allowed.includes(name)) fail(`${command}: option --${name} does not apply.`);
   }
   const vaultPath = values.vault || process.env.NETWORK_WALLET_CORE || join(homedir(), ".network-wallet-core.json");
   const vault = createSeedVault(createFileStore(vaultPath));
@@ -341,10 +413,11 @@ const main = async () => {
       if (type !== "seed" && type !== "mnemonic" && type !== "xaman" && type !== "hex") {
         fail("import: --type must be seed, mnemonic, xaman or hex.");
       }
-      // Typed: hidden, like a password. Piped: read to the end.
-      const text = (process.stdin.isTTY ? await promptHidden("Secret: ") : await readStdin()).trim();
+      // Options are checked before anything is read: a script must not wait on a command that will fail anyway.
       const algorithm = algorithmOption();
       if (algorithm !== undefined && type !== "seed") fail("import: --algorithm applies to --type seed only.");
+      // Typed: hidden, like a password. Piped: read to the end.
+      const text = (process.stdin.isTTY ? await promptHidden("Secret: ") : await readStdin()).trim();
       // A BIP-39 passphrase changes the account: asked for when typing, from the environment when piping.
       const passphrase =
         type !== "mnemonic"
@@ -359,7 +432,15 @@ const main = async () => {
           : type === "seed"
             ? { type, value: text, ...(algorithm === undefined ? {} : { algorithm }) }
             : { type: "hex", value: text };
-      const secret = await createLocalWalletSecret(input);
+      let secret: LocalWalletSecret;
+      try {
+        secret = await createLocalWalletSecret(input);
+      } catch (error) {
+        if (type === "mnemonic" && isSeedVaultError(error)) {
+          fail("import: not a valid BIP-39 phrase. Only the English word list is supported, with 12 to 24 words.");
+        }
+        throw error;
+      }
       try {
         const password = await readNewPassword("NETWORK_WALLET_CORE_PASSWORD");
         printJson(await vault.save(secret, password, { overwrite }));
@@ -374,29 +455,19 @@ const main = async () => {
     case "sign-tx": {
       const address = needAddress();
       if (!args[1] && process.stdin.isTTY) fail("sign-tx: give the transaction file, or pipe the JSON in.");
-      const text = args[1] ? await readTextFile(args[1], "sign-tx") : await readStdin();
-      let transaction: Transaction;
-      try {
-        transaction = parseJson(text) as Transaction;
-      } catch {
-        return fail("sign-tx: the transaction is not valid JSON.");
-      }
       const maxFee = values["max-fee"];
       if (maxFee !== undefined && !/^\d{1,19}$/u.test(maxFee)) fail("--max-fee must be a whole number of drops.");
       const options = maxFee === undefined ? {} : { maxFeeDrops: maxFee };
+      const text = args[1] ? await readTextFile(args[1], "sign-tx") : await readStdin();
+      let transaction: PreparedTransaction;
+      try {
+        transaction = parseJson(text) as PreparedTransaction;
+      } catch {
+        return fail("sign-tx: the transaction is not valid JSON.");
+      }
       // Shown: the transaction as it is encoded and signed (not the input
       // text), every field, with Flags spelled out.
-      const shown = signing(() => inspectTransaction(address, transaction, options));
-      if (typeof shown.Flags === "number" && typeof shown.TransactionType === "string") {
-        try {
-          const names = Object.entries(parseTransactionFlags({ ...(shown as unknown as Transaction) }))
-            .filter(([, on]) => on)
-            .map(([name]) => name);
-          shown.Flags = `${String(shown.Flags)}${names.length ? ` (${names.join(", ")})` : ""}`;
-        } catch {
-          // Unknown flags for this type: the number is shown as is.
-        }
-      }
+      const shown = forDisplay(signing(() => inspectTransaction(address, transaction, options)));
       process.stderr.write(`Signing for ${address}:\n${printable(JSON.stringify(shown, null, 2))}\n`);
       if (!values.yes) {
         if (!openTerminalAvailable()) fail("sign-tx: no terminal to confirm on; review the transaction above and add --yes.");

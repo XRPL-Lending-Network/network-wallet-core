@@ -5,20 +5,20 @@ import { join } from "node:path";
 
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { deriveAddress } from "ripple-keypairs";
-import { classicAddressToXAddress, ECDSA, Wallet, type Transaction } from "xrpl";
+import { classicAddressToXAddress, ECDSA, Wallet } from "xrpl";
 import { describe, expect, it } from "vitest";
 
 import { base64ToBytes } from "../src/base64.js";
 import { createLocalWalletSecret, deriveLocalWallet, formatLocalWalletSecret } from "../src/secret.js";
-import { signMessage, signTransaction, verifyMessage } from "../src/signing.js";
+import { signMessage, signTransaction, verifyMessage, type PreparedTransaction } from "../src/signing.js";
 import { createFileStore } from "../src/stores/file.js";
 import { createMemoryStore } from "../src/stores/memory.js";
 import { createSeedVault } from "../src/vault.js";
 
 const PASSWORD = "correct horse battery staple";
 const wallet = () => Wallet.fromEntropy(new Uint8Array(16).fill(3), { algorithm: ECDSA.ed25519 });
-const prepared = (account: string, extra: Record<string, unknown> = {}): Transaction =>
-  ({ Account: account, Fee: "12", Sequence: 1, LastLedgerSequence: 99, TransactionType: "AccountSet", ...extra }) as Transaction;
+const prepared = (account: string, extra: Record<string, unknown> = {}): PreparedTransaction =>
+  ({ Account: account, Fee: "12", Sequence: 1, LastLedgerSequence: 99, TransactionType: "AccountSet", ...extra }) as PreparedTransaction;
 // Any valid container works for store-level tests; the store never decrypts.
 const fixtureContainer = JSON.parse(readFileSync(new URL("./fixtures/backup-v1.json", import.meta.url), "utf8")).container;
 const tempPath = () => join(mkdtempSync(join(tmpdir(), "network-wallet-core-")), "vault.json");
@@ -65,8 +65,8 @@ describe("base64", () => {
 describe("transaction checks", () => {
   it("requires LastLedgerSequence", () => {
     const w = wallet();
-    const { LastLedgerSequence: _drop, ...rest } = prepared(w.classicAddress) as Transaction & { LastLedgerSequence: number };
-    expect(() => signTransaction(w, rest as Transaction)).toThrow(/no LastLedgerSequence/u);
+    const { LastLedgerSequence: _drop, ...rest } = prepared(w.classicAddress) as PreparedTransaction & { LastLedgerSequence: number };
+    expect(() => signTransaction(w, rest as PreparedTransaction)).toThrow(/no LastLedgerSequence/u);
   });
 
   it("caps the Fee at 1 XRP by default, with an explicit override", () => {

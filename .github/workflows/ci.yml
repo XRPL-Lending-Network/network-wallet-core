@@ -32,6 +32,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run build
+      - run: npm run typecheck:consumer
       - run: npm audit --omit=dev --audit-level=low
       - name: Install the packed tarball and smoke-test it
         run: |

@@ -12,6 +12,22 @@ const utf8ToHex = (text: string): string =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/**
+ * A transaction ready to sign: any xrpl.js transaction with `Fee`,
+ * `Sequence` and `LastLedgerSequence` filled in. `Account` may be left
+ * out; the signer's address is used.
+ */
+export type PreparedTransaction = Transaction extends infer T
+  ? T extends Transaction
+    ? Omit<T, "Account" | "Fee" | "LastLedgerSequence" | "Sequence"> & {
+        Account?: string;
+        Fee: string;
+        LastLedgerSequence: number;
+        Sequence: number;
+      }
+    : never
+  : never;
+
 export interface SignedTransaction {
   hash: string;
   tx_blob: string;
@@ -58,6 +74,20 @@ const MAX_DEPTH = 32;
  * copy, so an object with getters, a proxy or inherited keys cannot show
  * one value to the checks and another to the signer.
  */
+const OBJECT_PROTOTYPE_KEYS: ReadonlySet<string> = new Set(Object.getOwnPropertyNames(Object.prototype));
+
+/**
+ * No prototype, this realm's Object.prototype, or another realm's (an
+ * object made in an iframe, a worker or a VM context): the root of a
+ * prototype chain that carries no fields of its own.
+ */
+const isPlainPrototype = (prototype: unknown): boolean => {
+  if (prototype === null || prototype === Object.prototype) return true;
+  if (typeof prototype !== "object" || Object.getPrototypeOf(prototype) !== null) return false;
+  // Nothing on it that Object.prototype does not have: a parent object carrying fields is not a root.
+  return Reflect.ownKeys(prototype).every((key) => typeof key === "string" && OBJECT_PROTOTYPE_KEYS.has(key));
+};
+
 const toPlain = (value: unknown, depth = 0): unknown => {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
@@ -66,8 +96,7 @@ const toPlain = (value: unknown, depth = 0): unknown => {
   }
   if (typeof value !== "object" || depth > MAX_DEPTH) throw new Error(NOT_PLAIN);
   if (Array.isArray(value)) return Array.from(value, (item) => toPlain(item, depth + 1));
-  const prototype = Object.getPrototypeOf(value) as unknown;
-  if (prototype !== Object.prototype && prototype !== null) throw new Error(NOT_PLAIN);
+  if (!isPlainPrototype(Object.getPrototypeOf(value))) throw new Error(NOT_PLAIN);
   const copy: Record<string, unknown> = {};
   for (const key of Reflect.ownKeys(value)) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
@@ -255,7 +284,7 @@ const SIGNATURE_FIELDS: ReadonlySet<string> = new Set(["SigningPubKey", "TxnSign
  */
 export const inspectTransaction = (
   address: string,
-  transaction: Transaction,
+  transaction: PreparedTransaction,
   options?: SignTransactionOptions,
 ): Record<string, unknown> => {
   if (typeof address !== "string" || !XRPL_CLASSIC_ADDRESS.test(address)) throw new Error("The address is not a classic XRPL address.");
@@ -278,7 +307,7 @@ export const inspectTransaction = (
  */
 export const signTransaction = (
   wallet: Wallet,
-  transaction: Transaction,
+  transaction: PreparedTransaction,
   options?: SignTransactionOptions,
 ): SignedTransaction => {
   if (!isRecord(wallet) || typeof wallet.classicAddress !== "string") throw new Error("The wallet is not a wallet.");
@@ -375,7 +404,7 @@ export type PasswordProvider = (address: string) => Promise<string> | string;
 
 export interface VaultSigner {
   readonly address: string;
-  signTransaction(transaction: Transaction, options?: SignTransactionOptions): Promise<SignedTransaction>;
+  signTransaction(transaction: PreparedTransaction, options?: SignTransactionOptions): Promise<SignedTransaction>;
   signMessage(message: string): Promise<SignedMessage>;
 }
 
@@ -386,8 +415,12 @@ export interface VaultSigner {
  */
 export const createVaultSigner = (vault: SeedVault, address: string, getPassword: PasswordProvider): VaultSigner => ({
   address,
-  signTransaction: async (transaction, options) =>
-    vault.withWallet(address, await getPassword(address), (wallet) => signTransaction(wallet, transaction, options)),
+  signTransaction: async (transaction, options) => {
+    // Everything that needs no key is checked first, so a transaction that
+    // cannot be signed is refused before the user is asked for a password.
+    inspectTransaction(address, transaction, options);
+    return vault.withWallet(address, await getPassword(address), (wallet) => signTransaction(wallet, transaction, options));
+  },
   signMessage: async (message) =>
     vault.withWallet(address, await getPassword(address), (wallet) => signMessage(wallet, message)),
 });

@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { IDBFactory } from "fake-indexeddb";
-import { ECDSA, Wallet, type Transaction } from "xrpl";
+import { ECDSA, Wallet } from "xrpl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { serializeSeedVaultBackup } from "../src/backup.js";
 import { encryptSeedVaultContainer, type SeedVaultContainer } from "../src/container.js";
 import { encodeLocalWalletSecret } from "../src/secret.js";
-import { signTransaction } from "../src/signing.js";
+import { signTransaction, type PreparedTransaction } from "../src/signing.js";
 import type { SeedVaultStore } from "../src/store.js";
 import { createFileStore } from "../src/stores/file.js";
 import { createIndexedDbStore } from "../src/stores/indexeddb.js";
@@ -178,7 +178,7 @@ describe("file store", () => {
 });
 
 describe("transaction field types", () => {
-  const prepared = (extra: Record<string, unknown>): Transaction =>
+  const prepared = (extra: Record<string, unknown>): PreparedTransaction =>
     ({
       Account: keyA().classicAddress,
       Fee: "12",
@@ -186,7 +186,7 @@ describe("transaction field types", () => {
       LastLedgerSequence: 9,
       TransactionType: "AccountSet",
       ...extra,
-    }) as Transaction;
+    }) as PreparedTransaction;
 
   it("refuses a numeric Fee (the cap compares drops as a string of digits)", () => {
     expect(() => signTransaction(keyA(), prepared({ Fee: 12 }))).toThrow(/whole number/u);

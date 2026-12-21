@@ -30,7 +30,7 @@ network access, no telemetry.
 | Capability | Details |
 | --- | --- |
 | Generate | Ed25519 (default) or secp256k1 family seeds from 128 bits of Web Crypto randomness. |
-| Import | Family seed, BIP-39 mnemonic (optional passphrase, path `m/44'/144'/0'/0/0`), raw hex private key, or Xaman Secret Numbers (XLS-12). |
+| Import | Family seed, BIP-39 mnemonic (English word list, optional passphrase, path `m/44'/144'/0'/0/0`), raw hex private key, or Xaman Secret Numbers (XLS-12). |
 | Store | AES-256-GCM under a key derived with PBKDF2-SHA-256 (600,000 iterations), with a fresh salt and IV per encryption and the address bound as additional data. Only the encrypted container is persisted. |
 | Sign | Prepared transactions (`tx_blob` + hash, identical to xrpl.js) and UTF-8 messages, with a verifier for message signatures. |
 | Backup | A single JSON file with the encrypted container; it is checked to decrypt and to control its address before it is imported. |
@@ -65,6 +65,7 @@ import { createFileStore, createSeedVault, createVaultSigner, generateLocalWalle
 
 declare function askUserForPassword(): Promise<string>;
 
+// A relative path is resolved once, here; later directory changes do not move the vault.
 const vault = createSeedVault(createFileStore("./vault.json"));
 
 const secret = await generateLocalWalletSecret();
@@ -82,7 +83,14 @@ const { tx_blob, hash } = await signer.signTransaction({
 ```
 
 In the browser, import from `network-wallet-core` and use
-`createIndexedDbStore()`.
+`createIndexedDbStore()`. The package's types compile in a Node project
+without TypeScript's DOM library.
+
+`signTransaction`, `inspectTransaction` and the vault signer take a
+`PreparedTransaction`: any xrpl.js transaction with `Fee`, `Sequence` and
+`LastLedgerSequence` required and `Account` optional. The vault signer
+checks the transaction before it asks for the password, so an unprepared
+one never causes a password prompt.
 
 `vault.withWallet(address, password, use)` decrypts the secret only for the
 duration of `use` and drops it afterwards. Do not keep the wallet object
@@ -121,6 +129,15 @@ outside the callback.
   `DestinationTag`), and rippled's informational `type` / `type_hex` in path
   steps. Top-level `null` fields count as absent. Anything else: nothing is
   signed.
+- Values are given the way the ledger's JSON writes them, even where the
+  xrpl.js types allow more. `Flags` is a number, not an object of names
+  (`client.autofill` converts it). A field that is a number in the ledger
+  format is a number (`OfferSequence: 10`, not `"10"`); a 64-bit field is a
+  hex string (`AssetPrice: "740"`, not the number 1856). Decimal strings
+  start with a digit: `"0.5"`, `"1.0"` and `"1E+2"` are accepted, `".5"`,
+  `"1."` and `"+1"` are not.
+- The transaction may be an object made in another JavaScript context (an
+  iframe, a worker, a `vm` context), as long as it is plain data there.
 - `inspectTransaction(address, tx)` runs every one of these checks without a
   key and returns the transaction as it will be encoded (X-addresses
   expanded, values canonical). Show that, not the input object, to whoever
@@ -151,6 +168,16 @@ outside the callback.
   account you expect before funding it.
 - A raw hex key without a prefix is secp256k1; `ED` + 64 hex digits is
   Ed25519.
+- A mnemonic is 12, 15, 18, 21 or 24 words from the English BIP-39 word
+  list. Other word lists are not supported: such a phrase is refused with
+  `invalid-secret` when it is imported. The whole secret, with the
+  passphrase, must fit into 4,096 bytes of JSON; a longer passphrase is
+  refused the same way.
+- Xaman Secret Numbers are stored as the family seed they encode, so
+  `reveal` shows that seed, not the eight groups.
+- Importing a secret for an address that is already stored needs
+  `overwrite` and replaces what `reveal` shows: a hex key imported over a
+  mnemonic leaves only the hex key.
 - `reveal` shows a mnemonic's passphrase on a second line as a JSON string
   (`passphrase: "..."`), so spaces at its ends are visible.
 
@@ -165,11 +192,13 @@ outside the callback.
 | `not-found` | No record for this address. |
 | `conflict` | The record changed since it was read; retry. |
 | `storage-unavailable` | The store or Web Crypto could not do the work. |
+| `unsupported-version` | The browser database was upgraded by a newer version of the application. |
 | `weak-password` | The new password is too short, empty or not well-formed text. |
 
 Vault and store failures are `SeedVaultError` with one of the codes
 `decrypt-failed`, `invalid-container`, `invalid-secret`, `exists`,
-`not-found`, `conflict`, `storage-unavailable`, `weak-password`. Their
+`not-found`, `conflict`, `storage-unavailable`, `unsupported-version`,
+`weak-password`. Their
 messages are fixed per code and never contain the password, the secret, key
 material or ciphertext, so they are safe to log. A new password that is not
 a non-empty, well-formed string is `weak-password` (on unlock a wrong-typed
@@ -179,8 +208,19 @@ something that is not the documented type at all (for example `null` for a
 store record or a secret) fail with one of these codes as well; an exception
 thrown by the caller's own code (a callback, a getter) passes through.
 `storage-unavailable` from `save` or `importBackup` after the store accepted
-the write means the read-back check failed and the state is unknown: ask
-`has`.
+the write means the read-back check failed and the state is unknown. For a
+new address, `has` settles it: the record is there or it is not. For an
+overwrite `has` is true either way, so compare `exportBackup(address)` with
+the backup you expect, or open the record with the new password, and keep
+the earlier backup until that succeeded.
+
+`code` is an own property of the error object. A structured clone
+(`postMessage` to a worker or a frame) keeps the message and drops `code`,
+so send the code as a separate field when an error crosses that boundary.
+
+`remove` succeeds for the call that deleted the record; a second call, also
+one that overlaps the first, gets `not-found`. Custom stores must check and
+delete in one atomic step (see `SeedVaultStore.remove`).
 
 Signing input that breaks the rules above throws a plain `Error` with a fixed
 text that names the rule or the field (for example "The transaction has no
@@ -217,7 +257,9 @@ Run `npx network-wallet-core --help` for all commands.
   when stdin is redirected. A typed secret is one line. A line typed with
   control keys in it (arrows, Tab, Escape) is refused rather than stored
   without them. Secrets are never accepted as command-line arguments;
-  surplus arguments are refused.
+  surplus arguments are refused. So are options a command does not read
+  (`list --out file`) and an option given twice; options are checked before
+  the vault is opened or any input is read.
 - For automation set `NETWORK_WALLET_CORE_PASSWORD` (and
   `NETWORK_WALLET_CORE_NEW_PASSWORD` for `change-password`) and pipe the secret
   into `import`. A mnemonic's BIP-39 passphrase is read from
@@ -314,7 +356,10 @@ write that would take the file past the limit fails with
   folder's access rules.
 - IndexedDB store: it uses the same database name as the web app, so on the
   web app's own origin both see the same records. Fields another version of
-  the app keeps next to a container are preserved.
+  the app keeps next to a container are preserved. The store opens database
+  version 1. If an application raises the version, clients still on this
+  library get `unsupported-version` until they are updated; the data is not
+  touched. Ship the new client before, or together with, the upgrade.
 - Message signatures are plain signatures over the UTF-8 text, with no
   application prefix: a verifier must check that the text names its own
   purpose (domain, nonce, expiry), or a signature collected for one service

@@ -46,6 +46,7 @@ export {
   verifyMessage,
   type PasswordProvider,
   type SignedMessage,
+  type PreparedTransaction,
   type SignedTransaction,
   type SignTransactionOptions,
   type VaultSigner,

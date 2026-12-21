@@ -32,8 +32,19 @@ export const serializeSeedVaultBackup = (address: string, container: SeedVaultCo
 /** A BOM added by a text editor is not part of the data. */
 const withoutBom = (text: string) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 
-export const isSeedVaultBackupText = (text: string): boolean =>
-  typeof text === "string" && withoutBom(text).trimStart().startsWith("{") && text.includes(SEED_VAULT_BACKUP_FORMAT);
+/**
+ * Whether the text is JSON that names the backup format. A quick check for
+ * choosing a restore flow; `parseSeedVaultBackup` validates the rest.
+ */
+export const isSeedVaultBackupText = (text: string): boolean => {
+  if (typeof text !== "string" || text.length > SEED_VAULT_BACKUP_MAX_BYTES) return false;
+  try {
+    const parsed: unknown = JSON.parse(withoutBom(text));
+    return typeof parsed === "object" && parsed !== null && (parsed as { format?: unknown }).format === SEED_VAULT_BACKUP_FORMAT;
+  } catch {
+    return false;
+  }
+};
 
 /** Format check only; whether it decrypts is checked by `importBackup`. */
 export const parseSeedVaultBackup = (text: string): SeedVaultBackup => {

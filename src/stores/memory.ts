@@ -20,6 +20,8 @@ export const createMemoryStore = (initial: ReadonlyArray<SeedVaultRecord> = []):
   };
   if (!Array.isArray(initial)) throw new SeedVaultError("invalid-container");
   for (const record of initial) {
+    // Two versions of one address: which one is meant is not ours to guess.
+    if (isObject(record) && records.has(record.address)) throw new SeedVaultError("exists");
     put(record);
   }
 
@@ -46,7 +48,7 @@ export const createMemoryStore = (initial: ReadonlyArray<SeedVaultRecord> = []):
       put(record);
     },
     remove: async (address) => {
-      records.delete(checked(address));
+      if (!records.delete(checked(address))) throw new SeedVaultError("not-found");
     },
   };
 };

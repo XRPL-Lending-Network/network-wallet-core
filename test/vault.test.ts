@@ -191,7 +191,9 @@ describe("local wallet secrets", () => {
   it("refuses a mnemonic with a bad checksum", async () => {
     const words = BIP39_TEST_MNEMONIC.split(" ");
     words[11] = "abandon";
-    await expectCode(deriveLocalWallet(await createLocalWalletSecret({ type: "mnemonic", value: words })), "invalid-secret");
+    await expectCode(createLocalWalletSecret({ type: "mnemonic", value: words }), "invalid-secret");
+    // A stored record with such words (written by other code) still fails when it is opened.
+    await expectCode(deriveLocalWallet({ kind: "mnemonic", passphrase: "", words }), "invalid-secret");
   });
 
   it("derives hex private keys for ed25519 and secp256k1 (with and without 00, with 0x)", async () => {

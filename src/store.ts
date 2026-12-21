@@ -19,5 +19,10 @@ export interface SeedVaultStore {
   replace(address: string, expected: SeedVaultContainer, next: SeedVaultContainer): Promise<void>;
   /** Explicit overwrite chosen by the user (re-import of an existing address). */
   overwrite(record: SeedVaultRecord): Promise<void>;
+  /**
+   * Deletes the record, checking that it exists in the same atomic step:
+   * "not-found" when there is none. Of two overlapping calls for one
+   * record, one succeeds and the other gets "not-found".
+   */
   remove(address: string): Promise<void>;
 }

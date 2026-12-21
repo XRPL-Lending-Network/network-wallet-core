@@ -1,10 +1,10 @@
 // Only throwaway keys: the fixture key comes from public all-0x01 entropy.
 import { readFileSync } from "node:fs";
 
-import { ECDSA, Wallet, type Transaction } from "xrpl";
+import { ECDSA, Wallet } from "xrpl";
 import { describe, expect, it } from "vitest";
 
-import { createVaultSigner, signMessage, signTransaction, verifyMessage } from "../src/signing.js";
+import { createVaultSigner, signMessage, signTransaction, verifyMessage, type PreparedTransaction } from "../src/signing.js";
 import { createMemoryStore } from "../src/stores/memory.js";
 import { createSeedVault } from "../src/vault.js";
 
@@ -12,7 +12,7 @@ const FIXTURE_PASSWORD = "fixture password, not secret";
 const FIXTURE_ADDRESS = "r3sNTMefq5gsRumMYsNznnX6yzzxVH6dTC";
 const fixtureWallet = () => Wallet.fromEntropy(new Uint8Array(16).fill(1), { algorithm: ECDSA.ed25519 });
 
-const accountSet = (account: string): Transaction => ({
+const accountSet = (account: string): PreparedTransaction => ({
   Account: account,
   Fee: "12",
   Sequence: 7,
@@ -41,7 +41,7 @@ describe("signTransaction", () => {
   it("fills a missing Account with the signer's address", () => {
     const wallet = fixtureWallet();
     const { Account: _omit, ...rest } = accountSet(wallet.classicAddress);
-    const signed = signTransaction(wallet, rest as Transaction);
+    const signed = signTransaction(wallet, rest as PreparedTransaction);
     expect(signed.tx_blob).toBe(signTransaction(wallet, accountSet(wallet.classicAddress)).tx_blob);
   });
 
@@ -51,10 +51,10 @@ describe("signTransaction", () => {
 
   it("refuses an unprepared transaction instead of filling it from the network", () => {
     const wallet = fixtureWallet();
-    const { Fee: _fee, ...noFee } = accountSet(wallet.classicAddress) as Transaction & { Fee: string };
-    expect(() => signTransaction(wallet, noFee as Transaction)).toThrow(/no Fee/u);
-    const { Sequence: _seq, ...noSequence } = accountSet(wallet.classicAddress) as Transaction & { Sequence: number };
-    expect(() => signTransaction(wallet, noSequence as Transaction)).toThrow(/no Sequence/u);
+    const { Fee: _fee, ...noFee } = accountSet(wallet.classicAddress) as PreparedTransaction & { Fee: string };
+    expect(() => signTransaction(wallet, noFee as PreparedTransaction)).toThrow(/no Fee/u);
+    const { Sequence: _seq, ...noSequence } = accountSet(wallet.classicAddress) as PreparedTransaction & { Sequence: number };
+    expect(() => signTransaction(wallet, noSequence as PreparedTransaction)).toThrow(/no Sequence/u);
   });
 });
 

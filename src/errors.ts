@@ -19,6 +19,8 @@ export type SeedVaultErrorCode =
   | "conflict"
   /** Web Crypto or the store (IndexedDB, the vault file) is unavailable, or a write failed. */
   | "storage-unavailable"
+  /** The browser database was upgraded by a newer version of the application; this one cannot open it. */
+  | "unsupported-version"
   /** A new password is too short, empty, not a string or not well-formed text. */
   | "weak-password";
 
@@ -30,6 +32,7 @@ const MESSAGES: Record<SeedVaultErrorCode, string> = {
   "invalid-secret": "The wallet data is damaged.",
   "not-found": "This wallet is not stored here.",
   "storage-unavailable": "Secure wallet storage is unavailable.",
+  "unsupported-version": "The wallet storage was upgraded by a newer version; update this application.",
   "weak-password": "The password is too short.",
 };
 

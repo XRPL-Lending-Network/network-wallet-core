@@ -314,4 +314,62 @@ describe("cli", () => {
     expect(big.status).toBe(1);
     expect(big.stderr).toMatch(/The input is too large/u);
   });
+
+  it("refuses an option the command does not read, and a repeated option", () => {
+    const vault = newVault();
+    const out = join(vault, "..", "addresses.json");
+    const misplaced = run(["list", "--out", out], { vault });
+    expect(misplaced.status).toBe(1);
+    expect(misplaced.stderr).toMatch(/list: option --out does not apply/u);
+    expect(existsSync(out)).toBe(false);
+    expect(run(["list", "--algorithm", "unknown"], { vault }).stderr).toMatch(/option --algorithm does not apply/u);
+    for (const args of [["--vault", vault, "list", "--vault", join(vault, "..", "other.json")], [`--vault=${vault}`, "list", `--vault=${vault}`]]) {
+      const twice = run(args, { vault });
+      expect(twice.status).toBe(1);
+      expect(twice.stderr).toMatch(/Option --vault is given more than once/u);
+    }
+    expect(run(["list"], { vault }).status).toBe(0);
+  });
+
+  it("reports a bad option before it reads the secret or the transaction", () => {
+    const vault = newVault();
+    // The input is what would be diagnosed if it were read first.
+    const mnemonic = run(["import", "--type", "mnemonic", "--algorithm", "ed25519"], { env: withPassword, input: "not a phrase", vault });
+    expect(mnemonic.stderr).toMatch(/--algorithm applies to --type seed only/u);
+    const seed = run(["import", "--type", "seed", "--algorithm", "unknown"], { env: withPassword, input: "not a seed", vault });
+    expect(seed.stderr).toMatch(/--algorithm must be ed25519 or secp256k1/u);
+    const fee = run(["sign-tx", fixedSeed().classicAddress, "--max-fee", "1.0"], { env: withPassword, input: "not json", vault });
+    expect(fee.stderr).toMatch(/--max-fee must be a whole number of drops/u);
+  });
+
+  it("names the word list when a mnemonic is not English", () => {
+    const spanish = "abaco abaco abaco abaco abaco abaco abaco abaco abaco abaco abaco abierto";
+    const result = run(["import", "--type", "mnemonic"], { env: withPassword, input: spanish, vault: newVault() });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/Only the English word list is supported/u);
+    expect(result.stderr).not.toContain("abaco");
+  });
+
+  it("names lending flags, also inside a batch, and never drops a bit it cannot name", () => {
+    const vault = newVault();
+    const wallet = fixedSeed();
+    run(["import", "--type", "seed"], { env: withPassword, input: wallet.seed!, vault });
+    const base = { Account: wallet.classicAddress, Fee: "12", Sequence: 1, LastLedgerSequence: 1000 };
+    const id = "AB".repeat(32);
+    const preview = (transaction: Record<string, unknown>) =>
+      run(["sign-tx", wallet.classicAddress], { env: withPassword, input: JSON.stringify(transaction), vault }).stderr;
+    expect(preview({ ...base, TransactionType: "LoanSet", LoanBrokerID: id, PrincipalRequested: "1000", Flags: 65536 })).toContain(
+      '"Flags": "65536 (tfLoanOverpayment)"',
+    );
+    expect(preview({ ...base, TransactionType: "LoanPay", LoanID: id, Amount: "1000", Flags: 65536 })).toContain('"Flags": "65536 (tfLoanOverpayment)"');
+    expect(preview({ ...base, TransactionType: "AccountSet", Flags: 65536 })).toContain('"Flags": "65536 (tfRequireDestTag)"');
+    expect(preview({ ...base, TransactionType: "TicketCreate", TicketCount: 1, Flags: 4 })).toContain('"Flags": "4 (unnamed 0x00000004)"');
+    const inner = (Flags: number, Sequence: number) => ({
+      RawTransaction: { TransactionType: "LoanPay", Account: wallet.classicAddress, LoanID: id, Amount: "1000", Fee: "0", SigningPubKey: "", Sequence, Flags },
+    });
+    const batch = preview({ ...base, TransactionType: "Batch", Flags: 65536, RawTransactions: [inner(1073872896, 2), inner(1074003968, 3)] });
+    expect(batch).toContain('"Flags": "65536 (tfAllOrNothing)"');
+    expect(batch).toMatch(/"Flags": "1073872896 \((?=[^)]*tfLoanFullPayment)(?=[^)]*tfInnerBatchTxn)[^)]*\)"/u);
+    expect(batch).toMatch(/"Flags": "1074003968 \((?=[^)]*tfLoanLatePayment)(?=[^)]*tfInnerBatchTxn)[^)]*\)"/u);
+  });
 });

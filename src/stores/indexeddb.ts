@@ -41,14 +41,22 @@ const guard = async <T>(run: () => Promise<T>): Promise<T> => {
 };
 
 /** Browser store: one IndexedDB object store keyed by address (same database name and layout as the Lending Network web app). */
+/**
+ * The part of `IDBFactory` the store is given. Declared here so that the
+ * package's types do not need TypeScript's DOM library in a Node project.
+ */
+export interface IndexedDbFactory {
+  open(name: string, version?: number): unknown;
+}
+
 export const createIndexedDbStore = (
-  getFactory: () => IDBFactory | undefined = () => globalThis.indexedDB,
+  getFactory: () => IndexedDbFactory | undefined = () => globalThis.indexedDB,
 ): SeedVaultStore => {
   let database: Promise<IDBDatabase> | null = null;
 
   const open = () => {
     database ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const factory = getFactory();
+      const factory = getFactory() as IDBFactory | undefined;
       if (!factory) {
         reject(new SeedVaultError("storage-unavailable"));
         return;
@@ -78,7 +86,9 @@ export const createIndexedDbStore = (
         };
         resolve(db);
       };
-      request.onerror = () => reject(request.error);
+      request.onerror = () =>
+        // The database exists at a higher version: retrying cannot help, the application must be updated.
+        reject(request.error?.name === "VersionError" ? new SeedVaultError("unsupported-version") : request.error);
       request.onblocked = () => {
         gaveUp = true;
         reject(new SeedVaultError("storage-unavailable"));
@@ -184,6 +194,8 @@ export const createIndexedDbStore = (
       guard(async () => {
         const key = checked(address);
         return run("readwrite", async (store) => {
+          // Checked and deleted in one transaction, so two callers cannot both be told they deleted it.
+          if ((await requestResult(store.getKey(key))) === undefined) throw new SeedVaultError("not-found");
           await requestResult(store.delete(key));
         });
       }),

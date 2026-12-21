@@ -6,6 +6,7 @@ import { wordlist } from "@scure/bip39/wordlists/english";
 import { deriveKeypair, generateSeed } from "ripple-keypairs";
 import xrpl, { decodeSeed, encodeSeed, Wallet } from "xrpl";
 
+import { SEED_VAULT_MAX_CIPHERTEXT_BYTES } from "./constants.js";
 import { SeedVaultError } from "./errors.js";
 
 /**
@@ -115,7 +116,13 @@ export const encodeLocalWalletSecret = (secret: LocalWalletSecret): Uint8Array =
     default:
       throw new SeedVaultError("invalid-secret");
   }
-  return new TextEncoder().encode(JSON.stringify(payload));
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  // A container holds at most this much; in practice only a very long BIP-39 passphrase gets here.
+  if (bytes.length > SEED_VAULT_MAX_CIPHERTEXT_BYTES) {
+    bytes.fill(0);
+    throw new SeedVaultError("invalid-secret");
+  }
+  return bytes;
 };
 
 export const decodeLocalWalletSecret = (bytes: Uint8Array): LocalWalletSecret => {
@@ -269,7 +276,12 @@ export const createLocalWalletSecret = async (input: LocalWalletImportInput): Pr
       if (!MNEMONIC_WORD_COUNTS.has(words.length)) throw new SeedVaultError("invalid-secret");
       const passphrase = input.passphrase ?? "";
       if (typeof passphrase !== "string") throw new SeedVaultError("invalid-secret");
-      return { kind: "mnemonic", passphrase, words };
+      // English word list and checksum, checked here so that a bad phrase fails before a password is asked for.
+      if (!bip39.validateMnemonic(words.join(" "), wordlist)) throw new SeedVaultError("invalid-secret");
+      const secret: LocalWalletSecret = { kind: "mnemonic", passphrase, words };
+      // Too long to store (see encodeLocalWalletSecret): refused now, not at save.
+      encodeLocalWalletSecret(secret).fill(0);
+      return secret;
     }
     case "hex": {
       if (typeof input.value !== "string") throw new SeedVaultError("invalid-secret");

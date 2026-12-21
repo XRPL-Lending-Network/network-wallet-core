@@ -61,9 +61,10 @@ export interface SeedVault {
   addressOf(secret: LocalWalletSecret): Promise<string>;
   /**
    * Encrypts and stores the secret, then reads the record back and checks
-   * it is exactly what was written ("storage-unavailable" from that check
-   * means the state is unknown: ask `has`). Refuses ("exists") to replace a stored
-   * address unless `overwrite`.
+   * it is exactly what was written. "storage-unavailable" from that check
+   * means the state is unknown: for a new address ask `has`; for an
+   * overwrite compare `exportBackup` with what you expect. Refuses
+   * ("exists") to replace a stored address unless `overwrite`.
    */
   save(secret: LocalWalletSecret, password: string, options?: SeedVaultSaveOptions): Promise<{ address: string }>;
   /**
@@ -94,7 +95,7 @@ export interface SeedVault {
    * address unless `overwrite`.
    */
   importBackup(text: string, password: string, options?: { overwrite?: boolean }): Promise<{ address: string }>;
-  /** Deletes the record; "not-found" when there is none. */
+  /** Deletes the record; "not-found" when there is none, also for the later of two overlapping calls. */
   remove(address: string): Promise<void>;
 }
 
@@ -231,7 +232,7 @@ export const createSeedVault = (store: SeedVaultStore): SeedVault => {
       return { address: backup.address };
     },
     remove: async (address) => {
-      await getRecord(address);
+      if (!isClassicAddress(address)) throw new SeedVaultError("invalid-container");
       await store.remove(address);
     },
   };
