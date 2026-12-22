@@ -52,7 +52,7 @@
     "@noble/curves": "1.9.7",
     "@scure/bip32": "1.7.0",
     "@scure/bip39": "1.6.0",
-    "ripple-keypairs": "2.0.0",
+    "ripple-keypairs": "4.0.0",
     "xrpl": "4.6.0"
   },
   "devDependencies": {
