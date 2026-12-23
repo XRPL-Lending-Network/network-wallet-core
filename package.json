@@ -1,6 +1,6 @@
 {
   "name": "network-wallet-core",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Headless XRPL key generation, encrypted storage and offline signing (PBKDF2-SHA-256 + AES-256-GCM, Web Crypto)",
   "type": "module",
   "engines": {

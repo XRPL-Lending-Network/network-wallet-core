@@ -4,6 +4,77 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-24
+
+Fixes from a second independent review of 1.0.0. Formats are unchanged.
+
+### Fixed
+
+- The vault signer read the transaction and its options twice, before and
+  after the password prompt, and signed the second reading. It now reads
+  them once, when it is called, and signs that copy under the fee limit
+  given at the call.
+- A vault file that names a key twice (two `records` blocks, one address
+  twice) was accepted; the earlier entry was ignored and erased by the next
+  write. Such a file is now refused with `invalid-container` and left
+  untouched. A backup that names a key twice is refused as well.
+- Arrays in a transaction were not held to the plain-data rule: an element
+  with a getter, an instance of a class that extends `Array`, an array with
+  its own iterator. They are refused; arrays are read by index, each
+  element once.
+- `inspectTransaction` and `signTransaction` did not accept the same
+  transactions. Both now refuse the inner batch flag at the top level and
+  an MPT amount written with a decimal point, and a signed blob must decode
+  to exactly what inspection returns plus the signature.
+- A wallet built from a regular key with the master account's address was
+  accepted by `signTransaction` and `signMessage`. It is refused.
+- `verifyMessage` read `message` twice; it reads each field once.
+- Secret Numbers given as an array with missing rows were accepted, the
+  missing rows counted as zeros. They are refused.
+- Signing failed in a runtime where `console.warn` cannot be replaced.
+- A password with a NUL character was accepted, although PBKDF2 ignores NUL
+  characters at the end of a password. A new password with a NUL is
+  `weak-password`. Records made under such a password still open.
+- A BIP-39 passphrase with a lone UTF-16 surrogate was accepted; different
+  passphrases then gave one account. It is refused at import.
+- Text that is not a seed was accepted by `createLocalWalletSecret` and
+  refused only at `save`. It is refused at import. `passphrase: null` is no
+  longer read as no passphrase.
+- `formatLocalWalletSecret`, `forgetLocalWalletSecret`, `createSeedVault`
+  and `createVaultSigner` answered a wrong-typed argument with a raw
+  `TypeError`. They fail with a fixed error, the vault and the signer when
+  they are made.
+- The `PreparedTransaction` type checked only `Fee`, `Sequence` and
+  `LastLedgerSequence`. Each transaction type keeps its own fields now.
+- File store: a lock that could not be removed at once (another program had
+  it open) was left behind and held the next writer up for 15 seconds; the
+  removal is retried. A directory that refuses new files failed after 20
+  seconds on Windows; it fails after about 5. A failed `remove` or password
+  change no longer creates the folders of a mistyped path. Two processes
+  that each wrote in a loop kept each other out until one failed after 20
+  seconds; a writer that is overtaken now gets the next turn.
+- Memory store: `add` reported `exists` before it checked the record, and
+  read the address twice, so a record with a getter could replace an
+  existing one. It behaves like the other stores.
+- IndexedDB store: an open request that never answered left every call
+  pending. It fails with `storage-unavailable` after 15 seconds, and a
+  connection that cannot be used is closed.
+- CLI: an empty `--vault` or `NETWORK_WALLET_CORE` fell back to another
+  vault; it is refused. On Windows no prompt could be read while stdin was
+  redirected. `generate --overwrite` was accepted and did nothing. A reader
+  that closed the output early caused a stack trace; the CLI now stops
+  with exit status 141. A look-alike of "yes"
+  (`ye` + U+017F) confirmed `sign-tx`.
+
+### Changed
+
+- The vault signer checks a message before it asks for the password.
+- An all-zero `EmailHash` and a three-character currency code in its
+  160-bit hex form are signed; both were refused as not carried as written.
+- CLI: a secret that is not one is reported as such, before any password is
+  asked for, and a missing password names the variable to set. A
+  transaction or message file that names a key twice is refused.
+
 ## [1.0.0] - 2026-12-21
 
 ### Changed

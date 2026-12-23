@@ -43,6 +43,9 @@ const checkNewPassword = (password: string, options: NewPasswordOptions) => {
   if (typeof password !== "string" || password.length === 0) throw new SeedVaultError("weak-password");
   // A lone surrogate is encoded as U+FFFD: several different "passwords" would open the container.
   if (LONE_SURROGATE.test(password)) throw new SeedVaultError("weak-password");
+  // HMAC pads a short key with zero bytes, so NUL characters at the end of a
+  // password add nothing: "secret\0" and "secret" derive the same key.
+  if (password.includes("\u0000")) throw new SeedVaultError("weak-password");
   if (options.allowWeakPassword !== true && Array.from(password).length < SEED_VAULT_PASSWORD_MINIMUM_LENGTH) {
     throw new SeedVaultError("weak-password");
   }
@@ -115,8 +118,18 @@ const walletFor = async (address: string, secret: LocalWalletSecret): Promise<Wa
   return wallet;
 };
 
+const STORE_METHODS = ["get", "listAddresses", "add", "replace", "overwrite", "remove"] as const;
+
 /** A vault over any store: IndexedDB in the browser, a file or memory in Node. */
 export const createSeedVault = (store: SeedVaultStore): SeedVault => {
+  const given: unknown = store;
+  if (
+    typeof given !== "object" ||
+    given === null ||
+    STORE_METHODS.some((method) => typeof (given as Record<string, unknown>)[method] !== "function")
+  ) {
+    throw new SeedVaultError("storage-unavailable");
+  }
   const getRecord = async (address: string) => {
     if (!isClassicAddress(address)) throw new SeedVaultError("invalid-container");
     const record = await store.get(address);

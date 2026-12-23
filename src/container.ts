@@ -140,6 +140,8 @@ export interface EncryptOptions {
   iterations?: number;
 }
 
+const AMBIGUOUS_PASSWORD = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
+
 /**
  * Encrypts `plaintext` for `address` under `password`. A new random salt
  * (and so a new key) and a new random IV every call, so an IV is never
@@ -164,6 +166,9 @@ export const encryptSeedVaultContainer = async (
   }
   // Never encrypt under a value coerced to text ("undefined", "[object Object]") or under nothing.
   if (typeof password !== "string" || password.length === 0) throw new SeedVaultError("weak-password");
+  // Nor under text that other text would open: a lone surrogate is encoded
+  // as U+FFFD, and HMAC ignores NUL characters at the end of a short key.
+  if (AMBIGUOUS_PASSWORD.test(password)) throw new SeedVaultError("weak-password");
   const aad = additionalData(address);
   const subtle = getSubtle();
   const salt = globalThis.crypto.getRandomValues(new Uint8Array(SEED_VAULT_SALT_BYTES));

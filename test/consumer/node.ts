@@ -19,3 +19,18 @@ inspectTransaction(ADDRESS, { ...prepared, Account: ADDRESS });
 
 // @ts-expect-error Fee, Sequence and LastLedgerSequence are required.
 void signer.signTransaction({ TransactionType: "AccountSet", Account: ADDRESS });
+
+// Each transaction type keeps its own fields: these are refused when compiled, as xrpl.js refuses them.
+const base = { Fee: "12", Sequence: 1, LastLedgerSequence: 1000 };
+// @ts-expect-error No such transaction type.
+export const unknownType: PreparedTransaction = { TransactionType: "NoSuchType", ...base };
+// @ts-expect-error A Payment needs a Destination.
+export const noDestination: PreparedTransaction = { TransactionType: "Payment", Amount: "1", ...base };
+// @ts-expect-error Destination is text.
+export const wrongFieldType: PreparedTransaction = { TransactionType: "Payment", Destination: 5, Amount: "1", ...base };
+// @ts-expect-error A field the type does not have, here a misspelt Amount.
+export const unknownField: PreparedTransaction = { TransactionType: "Payment", Destination: ADDRESS, Amount: "1", amount: "999", ...base };
+// @ts-expect-error TransactionType is required.
+export const noType: PreparedTransaction = { ...base };
+export const payment: PreparedTransaction = { TransactionType: "Payment", Destination: ADDRESS, Amount: "1", Memos: [{ Memo: { MemoData: "AB" } }], ...base };
+export const loan: PreparedTransaction = { TransactionType: "LoanPay", LoanID: "AB".repeat(32), Amount: "1", ...base };

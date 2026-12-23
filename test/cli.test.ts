@@ -1,7 +1,7 @@
 // Runs the built CLI as a separate process, without a terminal (stdin is a
 // pipe), so every prompt must either be satisfied by env/flags or refused.
 // Only throwaway keys and passwords.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -371,5 +371,157 @@ describe("cli", () => {
     expect(batch).toContain('"Flags": "65536 (tfAllOrNothing)"');
     expect(batch).toMatch(/"Flags": "1073872896 \((?=[^)]*tfLoanFullPayment)(?=[^)]*tfInnerBatchTxn)[^)]*\)"/u);
     expect(batch).toMatch(/"Flags": "1074003968 \((?=[^)]*tfLoanLatePayment)(?=[^)]*tfInnerBatchTxn)[^)]*\)"/u);
+  });
+
+  it("refuses an empty vault path, on the command line and in the environment", () => {
+    const vault = newVault();
+    const wallet = fixedSeed();
+    run(["import", "--type", "seed"], { env: withPassword, input: wallet.seed!, vault });
+    for (const args of [["remove", wallet.classicAddress, "--yes", "--vault", ""], ["remove", wallet.classicAddress, "--yes", "--vault="]]) {
+      const result = run(args, { env: withPassword, vault });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/--vault is empty/u);
+    }
+    const unset = run(["list"], { env: { NETWORK_WALLET_CORE: "" }, vault });
+    expect(unset.status).toBe(1);
+    expect(unset.stderr).toMatch(/NETWORK_WALLET_CORE is set but empty/u);
+    expect(JSON.parse(run(["list"], { vault }).stdout)).toEqual([wallet.classicAddress]);
+  });
+
+  it("says what is wrong with a secret that is not one, before it asks for a password", () => {
+    const vault = newVault();
+    const wrong: Array<[string, string, RegExp]> = [
+      ["seed", "sn0PBrXtMeMyMHUVTgbuqAfg1SUTb", /not a family seed/u],
+      ["hex", "ABCD", /not a private key in hex/u],
+      ["xaman", "1 2 3", /not valid Secret Numbers/u],
+      ["mnemonic", "abandon abandon abandon", /not a valid BIP-39 phrase/u],
+    ];
+    for (const [type, input, message] of wrong) {
+      // No password in the environment: reaching the password step would fail with another message.
+      const result = run(["import", "--type", type], { input, vault });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(message);
+      expect(result.stderr).not.toContain(input);
+      expect(result.stderr).not.toMatch(/damaged|No terminal/u);
+    }
+    expect(JSON.parse(run(["list"], { vault }).stdout)).toEqual([]);
+  });
+
+  it("names the variable that is missing", () => {
+    const vault = newVault();
+    const wallet = fixedSeed();
+    run(["import", "--type", "seed"], { env: withPassword, input: wallet.seed!, vault });
+    const change = run(["change-password", wallet.classicAddress], { env: withPassword, vault });
+    expect(change.status).toBe(1);
+    expect(change.stderr).toMatch(/set NETWORK_WALLET_CORE_NEW_PASSWORD\./u);
+    const reveal = run(["reveal", wallet.classicAddress, "--yes"], { vault });
+    expect(reveal.stderr).toMatch(/set NETWORK_WALLET_CORE_PASSWORD\./u);
+    expect(reveal.stdout).toBe("");
+  });
+
+  it("refuses --overwrite for generate, which never replaces a record", () => {
+    const vault = newVault();
+    const result = run(["generate", "--overwrite"], { env: withPassword, vault });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/generate: option --overwrite does not apply/u);
+    expect(existsSync(vault)).toBe(false);
+  });
+
+  it("refuses a transaction file that names a field twice", () => {
+    const vault = newVault();
+    const wallet = fixedSeed();
+    run(["import", "--type", "seed"], { env: withPassword, input: wallet.seed!, vault });
+    const text = `{"TransactionType":"Payment","Account":"${wallet.classicAddress}","Destination":"rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY","Amount":"1","Fee":"12","Sequence":1,"LastLedgerSequence":9,"Amount":"1000000000"}`;
+    const result = run(["sign-tx", wallet.classicAddress, "--yes"], { env: withPassword, input: text, vault });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(/not valid JSON/u);
+    const once = run(["sign-tx", wallet.classicAddress, "--yes"], { env: withPassword, input: text.replace('"Amount":"1",', ""), vault });
+    expect(once.status).toBe(0);
+  });
+
+  it("stops without a stack trace when the reader of its output goes away", async () => {
+    // Enough addresses to overflow a pipe buffer, so the write meets the closed pipe.
+    const records: Record<string, unknown> = {};
+    const container = (JSON.parse(readFileSync(join(root, "test", "fixtures", "backup-v1.json"), "utf8")) as { container: unknown }).container;
+    for (let index = 0; index < 6000; index += 1) {
+      const entropy = new Uint8Array(16);
+      new DataView(entropy.buffer).setUint32(0, index + 1);
+      records[Wallet.fromEntropy(entropy, { algorithm: ECDSA.ed25519 }).classicAddress] = container;
+    }
+    const vault = newVault();
+    writeFileSync(vault, JSON.stringify({ format: "xrpl-seed-vault-file", version: 1, records }));
+    const child = spawn(process.execPath, [cli, "list"], {
+      env: { ...process.env, NETWORK_WALLET_CORE: vault, NETWORK_WALLET_CORE_NO_PROMPT: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout.destroy();
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+    const status = await new Promise<number | null>((resolve) => child.on("close", (code) => resolve(code)));
+    expect(stderr).toBe("");
+    // Not 0: the output was not delivered.
+    expect(status).toBe(141);
+  });
+});
+
+describe("file store across processes", () => {
+  const WRITER = `
+import { readFileSync } from "node:fs";
+import { createFileStore } from "./node.js";
+const [vault, address, fixture, ms] = process.argv.slice(2);
+const container = JSON.parse(readFileSync(fixture, "utf8")).container;
+const store = createFileStore(vault);
+const end = Date.now() + Number(ms);
+const result = { failed: 0, slowest: 0, writes: 0 };
+while (Date.now() < end) {
+  const started = Date.now();
+  try {
+    await store.overwrite({ address, container });
+    result.writes += 1;
+  } catch {
+    result.failed += 1;
+  }
+  result.slowest = Math.max(result.slowest, Date.now() - started);
+}
+console.log(JSON.stringify(result));
+`;
+
+  it("lets two processes that write in a loop take turns", async () => {
+    const fixture = join(root, "test", "fixtures", "backup-v1.json");
+    const container = (JSON.parse(readFileSync(fixture, "utf8")) as { container: unknown }).container;
+    const addressOf = (index: number) => {
+      const entropy = new Uint8Array(16);
+      new DataView(entropy.buffer).setUint32(0, index + 1);
+      return Wallet.fromEntropy(entropy, { algorithm: ECDSA.ed25519 }).classicAddress;
+    };
+    // Enough records that a write holds the lock far longer than the moment between two writes.
+    const records: Record<string, unknown> = {};
+    for (let index = 0; index < 1500; index += 1) records[addressOf(index)] = container;
+    const vault = newVault();
+    writeFileSync(vault, JSON.stringify({ format: "xrpl-seed-vault-file", version: 1, records }));
+    const writer = join(outDir, "loop-writer.mjs");
+    writeFileSync(writer, WRITER);
+    const loop = (index: number) =>
+      new Promise<{ failed: number; slowest: number; writes: number }>((resolve, reject) => {
+        const child = spawn(process.execPath, [writer, vault, addressOf(index), fixture, "6000"], { stdio: ["ignore", "pipe", "inherit"] });
+        let output = "";
+        child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
+        child.on("error", reject);
+        child.on("close", () => {
+          try {
+            resolve(JSON.parse(output) as { failed: number; slowest: number; writes: number });
+          } catch (error) {
+            reject(error as Error);
+          }
+        });
+      });
+    const results = await Promise.all([loop(0), loop(1)]);
+    for (const result of results) {
+      expect(result.failed).toBe(0);
+      expect(result.writes).toBeGreaterThan(2);
+      // Without a turn for the writer that waits, one of the two is kept out for most of the run.
+      expect(result.slowest).toBeLessThan(2_500);
+    }
   });
 });

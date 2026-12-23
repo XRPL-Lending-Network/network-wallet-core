@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { SEED_VAULT_FILE_FORMAT, SEED_VAULT_FILE_VERSION, isClassicAddress } from "../constants.js";
 import { isSameSeedVaultContainer, parseSeedVaultContainer, type SeedVaultContainer } from "../container.js";
 import { SeedVaultError } from "../errors.js";
+import { parseJsonStrict } from "../json.js";
 import type { SeedVaultRecord, SeedVaultStore } from "../store.js";
 
 interface VaultFile {
@@ -21,6 +22,13 @@ const LOCK_STALE_MS = 15_000;
 const LOCK_HEARTBEAT_MS = 2_000;
 /** How long a writer keeps retrying the final rename while other programs hold the file open (Windows). */
 const SWAP_TIMEOUT_MS = 5_000;
+/** How long a refused lock create or lock removal is taken for a passing sharing violation (Windows), as for the swap. */
+const LOCK_DENIED_MS = 5_000;
+/** How long a waiter that was overtaken tries for the lock without pausing. */
+const LOCK_HURRY_MS = 1_000;
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+/** The process part of a lock token. */
+const tokenOwner = (token: string) => token.slice(0, token.indexOf(":") + 1);
 const LEFTOVER_AGE_MS = 60_000;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** A record is about 1 KiB at most in normal use; a larger file is not a vault file. */
@@ -39,8 +47,9 @@ const isSharingViolation = (error: unknown) => {
 const parseFile = (text: string): Map<string, SeedVaultContainer> => {
   let parsed: unknown;
   try {
-    // A BOM added by a text editor is not part of the data.
-    parsed = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+    // A repeated key (two "records" blocks, one address twice) is refused:
+    // only the last would be read, and the next write would erase the other.
+    parsed = parseJsonStrict(text);
   } catch {
     throw new SeedVaultError("invalid-container");
   }
@@ -257,11 +266,17 @@ export const createFileStore = (file: string): SeedVaultStore => {
   };
 
   /** Creates the lock file exclusively with a fresh token; waits for a live holder, breaks a stale lock. */
-  const acquireLock = async (): Promise<string> => {
+  const acquireLock = async (createDirectory: boolean): Promise<string> => {
     const token = `${process.pid}:${randomBytes(16).toString("hex")}`;
     const deadline = Date.now() + LOCK_TIMEOUT_MS;
-    await mkdir(directory, { recursive: true, mode: 0o700 }).catch(() => undefined);
-    for (let attempt = 0; ; attempt += 1) {
+    if (createDirectory) await mkdir(directory, { recursive: true, mode: 0o700 }).catch(() => undefined);
+    let deniedSince: number | null = null;
+    // The holder seen at the last look at the lock, the number of looks, when to look next and until when to hurry.
+    let holder: string | null = null;
+    let looks = 0;
+    let lookAt = 0;
+    let hurryUntil = 0;
+    for (;;) {
       // Checked on every round, whatever the round found: nothing below may loop without a limit.
       if (Date.now() > deadline) throw new SeedVaultError("storage-unavailable");
       try {
@@ -279,11 +294,21 @@ export const createFileStore = (file: string): SeedVaultStore => {
       } catch (error) {
         if (error instanceof SeedVaultError) throw error;
         const code = (error as NodeJS.ErrnoException).code;
-        // Windows reports a lock file that is just being removed as EPERM;
-        // elsewhere a refused create is a directory we may not write to.
-        if (code !== "EEXIST" && !(process.platform === "win32" && isSharingViolation(error))) {
-          throw new SeedVaultError("storage-unavailable");
-        }
+        // No directory, and this operation creates none: there is no vault here.
+        if (code === "ENOENT" && !createDirectory) throw new SeedVaultError("not-found");
+        if (code === "EEXIST") deniedSince = null;
+        // Windows reports a lock file that is just being removed as EPERM,
+        // for a moment. One that stays refused is a directory we may not
+        // write to, as a refused create is elsewhere.
+        else if (process.platform === "win32" && isSharingViolation(error)) {
+          deniedSince ??= Date.now();
+          if (Date.now() - deniedSince > LOCK_DENIED_MS) throw new SeedVaultError("storage-unavailable");
+        } else throw new SeedVaultError("storage-unavailable");
+      }
+      // Overtaken (see below): until the next look only the create is tried, with no pause.
+      if (Date.now() < hurryUntil && Date.now() < lookAt) {
+        await nextTurn();
+        continue;
       }
       const staleToken = await readLockToken();
       const lockInfo = await lstat(lockPath).catch(() => null);
@@ -305,15 +330,54 @@ export const createFileStore = (file: string): SeedVaultStore => {
           continue;
         }
       }
-      // Jitter, so waiters do not wake together and a busy writer cannot keep re-taking the lock.
-      await sleep(Math.min(25 * 2 ** Math.min(attempt, 3), 200) * (0.5 + Math.random()));
+      // The same process released the lock and took it again while this
+      // writer paused: it writes in a loop, and the moment between its
+      // writes is too short to be met by a writer that pauses. For a short
+      // time this writer tries without pausing, so it gets the next turn.
+      if (staleToken !== null && holder !== null && staleToken !== holder && tokenOwner(staleToken) === tokenOwner(holder)) {
+        hurryUntil = Date.now() + LOCK_HURRY_MS;
+      }
+      if (staleToken !== null) holder = staleToken;
+      // Jitter, so waiters do not wake together.
+      const pause = Math.min(25 * 2 ** Math.min(looks, 3), 200) * (0.5 + Math.random());
+      looks += 1;
+      if (Date.now() < hurryUntil) lookAt = Date.now() + pause;
+      else await sleep(pause);
+    }
+  };
+
+  /**
+   * Removes our lock. Another program that has the lock file open (a
+   * scanner, an indexer) makes the removal fail on Windows; left there, the
+   * lock would hold up the next writer until it counts as stale. So the
+   * removal is retried for a short time, each time only while the lock is
+   * still ours.
+   */
+  const releaseLock = async (token: string) => {
+    const deadline = Date.now() + LOCK_DENIED_MS;
+    for (let attempt = 0; ; attempt += 1) {
+      const current = await readLockToken();
+      // Another holder's lock, or no lock file at all: nothing of ours to remove.
+      if (current !== null && current !== token) return;
+      if (current === null && !(await lstat(lockPath).then(() => true, (error: unknown) => (error as NodeJS.ErrnoException).code !== "ENOENT"))) return;
+      try {
+        // Unreadable just now (held open by another program): it is removed on a later round, once it reads as ours.
+        if (current === token) {
+          await rm(lockPath, { force: true });
+          return;
+        }
+      } catch (error) {
+        if (!isSharingViolation(error)) return;
+      }
+      if (Date.now() > deadline) return;
+      await sleep(Math.min(20 * (attempt + 1), 200));
     }
   };
 
   /** Runs one operation at a time, in this process and across processes. */
-  const exclusive = <T>(body: (token: string) => Promise<T>): Promise<T> => {
+  const exclusive = <T>(body: (token: string) => Promise<T>, createDirectory = true): Promise<T> => {
     const locked = async () => {
-      const token = await acquireLock();
+      const token = await acquireLock(createDirectory);
       // Keeps a live lock fresh, so it is never mistaken for a crashed one.
       const heartbeat = setInterval(() => {
         void readLockToken().then((current) => {
@@ -330,7 +394,7 @@ export const createFileStore = (file: string): SeedVaultStore => {
       } finally {
         clearInterval(heartbeat);
         // Release only our own lock, never one a later holder created.
-        if ((await readLockToken()) === token) await rm(lockPath, { force: true }).catch(() => undefined);
+        await releaseLock(token);
       }
     };
     const run = queue.then(locked, locked);
@@ -378,7 +442,7 @@ export const createFileStore = (file: string): SeedVaultStore => {
         const records = new Map(snapshot.records);
         records.set(key, validNext);
         await save(snapshot, records, token);
-      });
+      }, false);
     },
     overwrite: async (record) => {
       const { address, container } = entry(record);
@@ -397,7 +461,7 @@ export const createFileStore = (file: string): SeedVaultStore => {
         const records = new Map(snapshot.records);
         records.delete(key);
         await save(snapshot, records, token);
-      });
+      }, false);
     },
   };
 };

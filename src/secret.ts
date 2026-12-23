@@ -41,9 +41,13 @@ const SECRET_PAYLOAD_VERSION = 1;
 const XRPL_MNEMONIC_DERIVATION_INDEXES = [44 + HARDENED_OFFSET, 144 + HARDENED_OFFSET, HARDENED_OFFSET, 0, 0] as const;
 const HEX_PRIVATE_KEY = /^(ED|00)?[0-9A-F]{64}$/u;
 const MNEMONIC_WORD_COUNTS = new Set([12, 15, 18, 21, 24]);
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
 
 const toHex = (bytes: Uint8Array) =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
@@ -63,7 +67,9 @@ const fromHex = (hex: string) => {
 const secretNumbersToEntropy = (groups: ReadonlyArray<string>): Uint8Array => {
   if (!Array.isArray(groups) || groups.length !== 8) throw new SeedVaultError("invalid-secret");
   const entropy = new Uint8Array(16);
-  groups.forEach((raw, index) => {
+  // By index, not forEach: an array with holes must not skip the checks for the missing rows.
+  for (let index = 0; index < 8; index += 1) {
+    const raw: unknown = groups[index];
     if (typeof raw !== "string") {
       entropy.fill(0);
       throw new SeedVaultError("invalid-secret");
@@ -76,7 +82,7 @@ const secretNumbersToEntropy = (groups: ReadonlyArray<string>): Uint8Array => {
     }
     entropy[index * 2] = value >> 8;
     entropy[index * 2 + 1] = value & 0xff;
-  });
+  }
   return entropy;
 };
 
@@ -260,22 +266,30 @@ export const createLocalWalletSecret = async (input: LocalWalletImportInput): Pr
       if (typeof input.value !== "string") throw new SeedVaultError("invalid-secret");
       const seed = input.value.trim();
       if (!seed) throw new SeedVaultError("invalid-secret");
-      if (input.algorithm === undefined) return { kind: "seed", seed };
-      if (input.algorithm !== "ed25519" && input.algorithm !== "secp256k1") throw new SeedVaultError("invalid-secret");
-      // The same 16 bytes under the requested algorithm: stored in the
-      // encoding that names it, so every later derivation agrees.
+      if (input.algorithm !== undefined && input.algorithm !== "ed25519" && input.algorithm !== "secp256k1") {
+        throw new SeedVaultError("invalid-secret");
+      }
+      let bytes: Uint8Array | undefined;
       try {
-        const { bytes, type } = decodeSeed(seed);
-        return { kind: "seed", seed: type === input.algorithm ? seed : encodeSeed(bytes, input.algorithm) };
+        // Decoded here in every case, so text that is not a seed is refused now and not at save.
+        const decoded = decodeSeed(seed);
+        bytes = decoded.bytes;
+        if (input.algorithm === undefined || decoded.type === input.algorithm) return { kind: "seed", seed };
+        // The same 16 bytes under the requested algorithm: stored in the
+        // encoding that names it, so every later derivation agrees.
+        return { kind: "seed", seed: encodeSeed(bytes, input.algorithm) };
       } catch {
         throw new SeedVaultError("invalid-secret");
+      } finally {
+        bytes?.fill(0);
       }
     }
     case "mnemonic": {
       const words = normalizeWords(input.value);
       if (!MNEMONIC_WORD_COUNTS.has(words.length)) throw new SeedVaultError("invalid-secret");
-      const passphrase = input.passphrase ?? "";
-      if (typeof passphrase !== "string") throw new SeedVaultError("invalid-secret");
+      const passphrase = input.passphrase === undefined ? "" : input.passphrase;
+      // A lone surrogate would be hashed as U+FFFD: different passphrases would then give one account.
+      if (typeof passphrase !== "string" || LONE_SURROGATE.test(passphrase)) throw new SeedVaultError("invalid-secret");
       // English word list and checksum, checked here so that a bad phrase fails before a password is asked for.
       if (!bip39.validateMnemonic(words.join(" "), wordlist)) throw new SeedVaultError("invalid-secret");
       const secret: LocalWalletSecret = { kind: "mnemonic", passphrase, words };
@@ -308,15 +322,19 @@ export const createLocalWalletSecret = async (input: LocalWalletImportInput): Pr
  * visible and cannot be mistaken for part of the layout.
  */
 export const formatLocalWalletSecret = (secret: LocalWalletSecret): string => {
+  if (!isRecord(secret)) throw new SeedVaultError("invalid-secret");
   switch (secret.kind) {
     case "seed":
+      if (typeof secret.seed !== "string") throw new SeedVaultError("invalid-secret");
       return secret.seed;
     case "mnemonic":
+      if (!isStringArray(secret.words) || typeof secret.passphrase !== "string") throw new SeedVaultError("invalid-secret");
       // Without its passphrase a mnemonic restores another address.
       return secret.passphrase
         ? `${secret.words.join(" ")}\npassphrase: ${JSON.stringify(secret.passphrase)}`
         : secret.words.join(" ");
     case "hex":
+      if (typeof secret.privateKey !== "string") throw new SeedVaultError("invalid-secret");
       return secret.privateKey;
     default:
       throw new SeedVaultError("invalid-secret");
@@ -328,14 +346,17 @@ export const formatLocalWalletSecret = (secret: LocalWalletSecret): string => {
  * does not erase the memory they occupied. It only lets them be collected.
  */
 export const forgetLocalWalletSecret = (secret: LocalWalletSecret | null | undefined): void => {
-  if (!secret) return;
+  if (!isRecord(secret)) return;
   switch (secret.kind) {
     case "seed":
       secret.seed = "";
       break;
     case "mnemonic":
-      secret.words.fill("");
-      secret.words.length = 0;
+      // Whatever shape the object has, forgetting never throws: it runs in finally blocks.
+      if (Array.isArray(secret.words)) {
+        secret.words.fill("");
+        secret.words.length = 0;
+      }
       secret.passphrase = "";
       break;
     case "hex":

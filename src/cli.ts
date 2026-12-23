@@ -10,6 +10,7 @@ import xrpl from "xrpl";
 
 import { SEED_VAULT_PASSWORD_MINIMUM_LENGTH, XRPL_CLASSIC_ADDRESS } from "./constants.js";
 import { isSeedVaultError } from "./errors.js";
+import { parseJsonStrict } from "./json.js";
 import {
   createLocalWalletSecret,
   forgetLocalWalletSecret,
@@ -113,14 +114,16 @@ const readTextFile = async (path: string, what: string): Promise<string> => {
   }
 };
 
-const NO_TERMINAL = "No terminal to read from; set NETWORK_WALLET_CORE_PASSWORD (and pipe secrets into import).";
+/** What to do instead when there is no terminal to type into; `remedy` names the variable or the option for this input. */
+const noTerminal = (remedy: string) => `No terminal to read from; ${remedy}.`;
 
 /** The controlling terminal: stdin when it is one, otherwise /dev/tty (CONIN$ on Windows). */
 const openTerminal = (): { input: tty.ReadStream; owned: boolean } | null => {
   if (process.env.NETWORK_WALLET_CORE_NO_PROMPT === "1") return null;
   if (process.stdin.isTTY) return { input: process.stdin as tty.ReadStream, owned: false };
   try {
-    const fd = openSync(process.platform === "win32" ? "\\\\.\\CONIN$" : "/dev/tty", "r");
+    // Windows: the console input opened read-only cannot be put into raw mode, so no prompt could be read from it.
+    const fd = process.platform === "win32" ? openSync("\\\\.\\CONIN$", "r+") : openSync("/dev/tty", "r");
     if (!tty.isatty(fd)) return null;
     return { input: new tty.ReadStream(fd), owned: true };
   } catch {
@@ -128,18 +131,27 @@ const openTerminal = (): { input: tty.ReadStream; owned: boolean } | null => {
   }
 };
 
+/** Whether a prompt could be read: a terminal that opens and accepts raw mode. */
 const openTerminalAvailable = (): boolean => {
   const terminal = openTerminal();
-  if (terminal?.owned) terminal.input.destroy();
-  return terminal !== null;
+  if (!terminal) return false;
+  try {
+    terminal.input.setRawMode(true);
+    terminal.input.setRawMode(false);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (terminal.owned) terminal.input.destroy();
+  }
 };
 
 /** Reads one line from the terminal, without echo unless `echo`. */
-const promptHidden = (question: string, echo = false): Promise<string> =>
+const promptHidden = (question: string, remedy: string, echo = false): Promise<string> =>
   new Promise((resolve, reject) => {
     const terminal = openTerminal();
     if (!terminal) {
-      reject(new CliError(NO_TERMINAL));
+      reject(new CliError(noTerminal(remedy)));
       return;
     }
     const { input, owned } = terminal;
@@ -148,7 +160,7 @@ const promptHidden = (question: string, echo = false): Promise<string> =>
       input.setRawMode(true);
     } catch {
       if (owned) input.destroy();
-      reject(new CliError(NO_TERMINAL));
+      reject(new CliError(noTerminal(remedy)));
       return;
     }
     process.stderr.write(question);
@@ -223,16 +235,18 @@ const promptHidden = (question: string, echo = false): Promise<string> =>
 /** An empty variable counts as not set: it must never stand in for a password. */
 const fromEnvironment = (name: string): string | undefined => process.env[name] || undefined;
 
+const setVariable = (name: string) => `set ${name}`;
+
 const readPassword = async (label = "Password: "): Promise<string> =>
-  fromEnvironment("NETWORK_WALLET_CORE_PASSWORD") ?? promptHidden(label);
+  fromEnvironment("NETWORK_WALLET_CORE_PASSWORD") ?? promptHidden(label, setVariable("NETWORK_WALLET_CORE_PASSWORD"));
 
 const readNewPassword = async (envName: string): Promise<string> => {
   const fromEnv = fromEnvironment(envName);
-  const password = fromEnv ?? (await promptHidden("New password: "));
+  const password = fromEnv ?? (await promptHidden("New password: ", setVariable(envName)));
   if (Array.from(password).length < SEED_VAULT_PASSWORD_MINIMUM_LENGTH) {
     fail(`The password must be at least ${SEED_VAULT_PASSWORD_MINIMUM_LENGTH} characters.`);
   }
-  if (fromEnv === undefined && (await promptHidden("Repeat new password: ")) !== password) {
+  if (fromEnv === undefined && (await promptHidden("Repeat new password: ", setVariable(envName))) !== password) {
     fail("The passwords do not match.");
   }
   return password;
@@ -241,8 +255,12 @@ const readNewPassword = async (envName: string): Promise<string> => {
 /** Escaped like everything else shown: a \\u escape inside a JSON string parses back to the same text. */
 const printJson = (value: unknown) => process.stdout.write(`${printable(JSON.stringify(value, null, 2))}\n`);
 
-/** JSON text from a file or a pipe; a BOM added by a text editor is not part of it. */
-const parseJson = (text: string): unknown => JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+/**
+ * JSON text from a file or a pipe; a BOM added by a text editor is not part
+ * of it. An object with one key twice is refused: of two "Amount" lines
+ * only the last would be signed.
+ */
+const parseJson = parseJsonStrict;
 
 /** Most positional arguments each command takes; more is refused instead of ignored. */
 const ARGUMENTS: Record<string, number> = {
@@ -263,7 +281,7 @@ const ARGUMENTS: Record<string, number> = {
 const OPTIONS: Record<string, readonly string[]> = {
   "change-password": [],
   "export-backup": ["out"],
-  generate: ["algorithm", "overwrite"],
+  generate: ["algorithm"],
   import: ["algorithm", "overwrite", "type"],
   "import-backup": ["overwrite"],
   list: [],
@@ -347,6 +365,13 @@ const parseCommandLine = () => {
   }
 };
 
+const NOT_A_SECRET = {
+  hex: "import: not a private key in hex (64 hex digits, optionally with an ED or 00 prefix).",
+  mnemonic: "import: not a valid BIP-39 phrase. Only the English word list is supported, with 12 to 24 words.",
+  seed: "import: not a family seed (text starting with s, as shown by the wallet that made it).",
+  xaman: "import: not valid Secret Numbers (8 groups of 6 digits).",
+} as const;
+
 /** Runs library signing code; its own error texts are fixed and safe to print. */
 const signing = <T>(run: () => T): T => {
   try {
@@ -380,7 +405,10 @@ const main = async () => {
   for (const name of Object.keys(values)) {
     if (name !== "vault" && name !== "help" && !allowed.includes(name)) fail(`${command}: option --${name} does not apply.`);
   }
-  const vaultPath = values.vault || process.env.NETWORK_WALLET_CORE || join(homedir(), ".network-wallet-core.json");
+  // An empty value is refused, never skipped: a script whose variable is unset must not end up in another vault.
+  if (values.vault === "") fail("--vault is empty.");
+  if (values.vault === undefined && process.env.NETWORK_WALLET_CORE === "") fail("NETWORK_WALLET_CORE is set but empty.");
+  const vaultPath = values.vault ?? process.env.NETWORK_WALLET_CORE ?? join(homedir(), ".network-wallet-core.json");
   const vault = createSeedVault(createFileStore(vaultPath));
   const overwrite = values.overwrite === true;
   const needAddress = (): string => {
@@ -401,7 +429,7 @@ const main = async () => {
       const secret = await generateLocalWalletSecret({ algorithm: algorithmOption() ?? "ed25519" });
       try {
         const password = await readNewPassword("NETWORK_WALLET_CORE_PASSWORD");
-        printJson(await vault.save(secret, password, { overwrite }));
+        printJson(await vault.save(secret, password));
       } finally {
         forgetLocalWalletSecret(secret);
       }
@@ -417,13 +445,15 @@ const main = async () => {
       const algorithm = algorithmOption();
       if (algorithm !== undefined && type !== "seed") fail("import: --algorithm applies to --type seed only.");
       // Typed: hidden, like a password. Piped: read to the end.
-      const text = (process.stdin.isTTY ? await promptHidden("Secret: ") : await readStdin()).trim();
+      const text = (process.stdin.isTTY ? await promptHidden("Secret: ", "pipe the secret into import") : await readStdin()).trim();
       // A BIP-39 passphrase changes the account: asked for when typing, from the environment when piping.
       const passphrase =
         type !== "mnemonic"
           ? ""
           : (process.env.NETWORK_WALLET_CORE_MNEMONIC_PASSPHRASE ??
-            (process.stdin.isTTY ? await promptHidden("BIP-39 passphrase (empty for none): ") : ""));
+            (process.stdin.isTTY
+              ? await promptHidden("BIP-39 passphrase (empty for none): ", setVariable("NETWORK_WALLET_CORE_MNEMONIC_PASSPHRASE"))
+              : ""));
       const input: LocalWalletImportInput =
         type === "mnemonic"
           ? { type, passphrase, value: text.split(/\s+/u) }
@@ -436,9 +466,8 @@ const main = async () => {
       try {
         secret = await createLocalWalletSecret(input);
       } catch (error) {
-        if (type === "mnemonic" && isSeedVaultError(error)) {
-          fail("import: not a valid BIP-39 phrase. Only the English word list is supported, with 12 to 24 words.");
-        }
+        // Refused before any password is asked for, and said as what it is: wrong input, not damaged data.
+        if (isSeedVaultError(error) && error.code === "invalid-secret") fail(NOT_A_SECRET[input.type]);
         throw error;
       }
       try {
@@ -471,8 +500,9 @@ const main = async () => {
       process.stderr.write(`Signing for ${address}:\n${printable(JSON.stringify(shown, null, 2))}\n`);
       if (!values.yes) {
         if (!openTerminalAvailable()) fail("sign-tx: no terminal to confirm on; review the transaction above and add --yes.");
-        const answer = await promptHidden("Sign this transaction? [y/N] ", true);
-        if (!/^y(es)?$/iu.test(answer.trim())) fail("Not signed.");
+        const answer = await promptHidden("Sign this transaction? [y/N] ", "review the transaction above and add --yes", true);
+        // Exactly these words: a case-insensitive pattern would also take look-alike letters.
+        if (!["y", "yes"].includes(answer.trim().toLowerCase())) fail("Not signed.");
       }
       const password = await readPassword();
       printJson(
@@ -551,6 +581,17 @@ const main = async () => {
       fail(`Unknown command.\n\n${USAGE}`);
   }
 };
+
+// The reader of our output went away (`list | head`): stop without a stack
+// trace. The status is the one a shell reports for SIGPIPE, and not 0: the
+// output, which may be a signed transaction, was not delivered.
+const BROKEN_PIPE_STATUS = 141;
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code === "EPIPE") process.exit(BROKEN_PIPE_STATUS);
+    throw error;
+  });
+}
 
 main().catch((error: unknown) => {
   if (isSeedVaultError(error)) fail(`${error.code}: ${error.message}`);

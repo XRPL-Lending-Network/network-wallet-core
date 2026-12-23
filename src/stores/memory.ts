@@ -13,17 +13,20 @@ const checked = (address: string): string => {
 /** In-process store: for tests and short-lived tools. Nothing survives the process. */
 export const createMemoryStore = (initial: ReadonlyArray<SeedVaultRecord> = []): SeedVaultStore => {
   const records = new Map<string, SeedVaultRecord>();
-  const put = (record: SeedVaultRecord) => {
+  /** The record as a checked copy. Each field is read once, so what is checked is what is stored. */
+  const entry = (record: SeedVaultRecord): SeedVaultRecord => {
     if (!isObject(record)) throw new SeedVaultError("invalid-container");
-    const address = checked(record.address);
-    records.set(address, { address, container: parseSeedVaultContainer(record.container) });
+    const { address, container } = record;
+    return { address: checked(address), container: parseSeedVaultContainer(container) };
+  };
+  const add = (record: SeedVaultRecord) => {
+    const valid = entry(record);
+    if (records.has(valid.address)) throw new SeedVaultError("exists");
+    records.set(valid.address, valid);
   };
   if (!Array.isArray(initial)) throw new SeedVaultError("invalid-container");
-  for (const record of initial) {
-    // Two versions of one address: which one is meant is not ours to guess.
-    if (isObject(record) && records.has(record.address)) throw new SeedVaultError("exists");
-    put(record);
-  }
+  // Two versions of one address are refused: which one is meant is not ours to guess.
+  for (const record of initial) add(record);
 
   return {
     // Copies: a caller mutating a returned record must not change the store.
@@ -33,8 +36,7 @@ export const createMemoryStore = (initial: ReadonlyArray<SeedVaultRecord> = []):
     },
     listAddresses: async () => [...records.keys()].sort(),
     add: async (record) => {
-      if (isObject(record) && records.has(record.address)) throw new SeedVaultError("exists");
-      put(record);
+      add(record);
     },
     replace: async (address, expected, next) => {
       const validNext = parseSeedVaultContainer(next);
@@ -45,7 +47,8 @@ export const createMemoryStore = (initial: ReadonlyArray<SeedVaultRecord> = []):
       records.set(address, { address, container: validNext });
     },
     overwrite: async (record) => {
-      put(record);
+      const valid = entry(record);
+      records.set(valid.address, valid);
     },
     remove: async (address) => {
       if (!records.delete(checked(address))) throw new SeedVaultError("not-found");

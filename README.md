@@ -88,9 +88,12 @@ without TypeScript's DOM library.
 
 `signTransaction`, `inspectTransaction` and the vault signer take a
 `PreparedTransaction`: any xrpl.js transaction with `Fee`, `Sequence` and
-`LastLedgerSequence` required and `Account` optional. The vault signer
-checks the transaction before it asks for the password, so an unprepared
-one never causes a password prompt.
+`LastLedgerSequence` required and `Account` optional; each transaction type
+keeps the fields xrpl.js declares for it. The vault signer reads the
+transaction and its options once, when it is called, and checks them before
+it asks for the password. What it signs after the prompt is that copy: a
+transaction that cannot be signed never causes a password prompt, and a
+change made to the object while the user types has no effect.
 
 `vault.withWallet(address, password, use)` decrypts the secret only for the
 duration of `use` and drops it afterwards. Do not keep the wallet object
@@ -109,12 +112,17 @@ outside the callback.
 - A `Fee` above 1 XRP is refused unless `maxFeeDrops` allows it.
 - `Account` must be the signer's classic address, or its X-address without a
   tag; when it is missing, the signer's address is used. Only the master key
-  signs; regular keys and multi-signing are not supported. A transaction
-  that already has `TxnSignature` or `Signers` is refused; `SigningPubKey` is
-  always the signer's.
-- The transaction must be plain JSON data (no getters, class instances or
-  inherited keys); the library works on its own deep copy. It must pass
-  xrpl.js `validate` for its type.
+  signs; regular keys and multi-signing are not supported, and a wallet
+  whose key is not the master key of its own address (xrpl.js builds a
+  regular-key wallet that way) is refused. A transaction that already has
+  `TxnSignature` or `Signers` is refused; `SigningPubKey` is always the
+  signer's.
+- The transaction must be plain JSON data: no getters, class instances or
+  inherited keys, in objects and in arrays, and no array with holes or with
+  properties of its own. The library reads every property once and works on
+  its own deep copy. A key whose value is `undefined` is absent, at any
+  depth, as it is in JSON. The transaction must pass xrpl.js `validate` for
+  its type.
 - What is signed is what was given. The XRPL binary encoding is lenient: it
   skips keys it does not know when they do not start with a capital letter
   (`amount`, `__proto__`, a look-alike starting with an invisible character)
@@ -126,7 +134,9 @@ outside the callback.
   numbers (`"10.0"` for `"10"`), a 64-bit integer field given as shorter hex
   (`"740"` for `"0000000000000740"`), an untagged X-address for its classic
   address, a tagged X-address in `Destination` (it becomes `Destination` +
-  `DestinationTag`), and rippled's informational `type` / `type_hex` in path
+  `DestinationTag`), a three-character currency code given in its 160-bit
+  hex form, an all-zero `EmailHash` (which clears it and is decoded as the
+  empty string), and rippled's informational `type` / `type_hex` in path
   steps. Top-level `null` fields count as absent. Anything else: nothing is
   signed.
 - Values are given the way the ledger's JSON writes them, even where the
@@ -135,19 +145,29 @@ outside the callback.
   format is a number (`OfferSequence: 10`, not `"10"`); a 64-bit field is a
   hex string (`AssetPrice: "740"`, not the number 1856). Decimal strings
   start with a digit: `"0.5"`, `"1.0"` and `"1E+2"` are accepted, `".5"`,
-  `"1."` and `"+1"` are not.
+  `"1."` and `"+1"` are not. An MPT amount is a whole number: `"10"`, not
+  `"10.0"`.
+- A transaction with the inner batch flag (`tfInnerBatchTxn`) at its top
+  level is refused: such a transaction is signed as part of its `Batch`,
+  where the flag is carried as given.
 - The transaction may be an object made in another JavaScript context (an
   iframe, a worker, a `vm` context), as long as it is plain data there.
 - `inspectTransaction(address, tx)` runs every one of these checks without a
   key and returns the transaction as it will be encoded (X-addresses
   expanded, values canonical). Show that, not the input object, to whoever
-  approves.
+  approves. It accepts exactly the transactions `signTransaction` signs, and
+  the signed blob decodes to what it returned plus the signature fields;
+  `signTransaction` refuses to return a blob for which that does not hold.
+- Signing runs in one synchronous step. xrpl.js validation and encoding take
+  a few milliseconds per kilobyte, so a transaction near the ledger's size
+  limit blocks for seconds.
 - The library does not check `NetworkID` or which network an address belongs
   to, and it does not judge the content of a transaction. Fields the XRPL
   protocol itself leaves outside the signature (for example `BatchSigners`)
   are carried as given.
 - xrpl.js prints warnings that quote the input for some transactions; they
-  are switched off while the library calls it.
+  are switched off while the library calls it. In a runtime where
+  `console.warn` cannot be replaced (a frozen console) they are printed.
 - `signMessage` signs only a non-empty string without NUL and without lone
   UTF-16 surrogates. Every ledger signing payload (transactions `STX\0`,
   multi-signatures `SMT\0`, payment channel claims `CLM\0`, batches `BCH\0`,
@@ -158,6 +178,7 @@ outside the callback.
   neither it is false) and key and signature are in their canonical form. It
   proves that the master key of that address signed the text. It does not
   consult the ledger: an account that disabled its master key still verifies.
+  The vault signer checks a message before it asks for the password.
 
 ## Importing secrets
 
@@ -165,14 +186,16 @@ outside the callback.
   any other `s...` is secp256k1 (as in rippled). xrpl.js `Wallet.fromSeed`
   defaults to Ed25519 for both; for an `s...` seed used that way pass
   `algorithm: "ed25519"`. `save` returns the address: compare it with the
-  account you expect before funding it.
+  account you expect before funding it. Text that is not a seed is refused
+  when it is imported.
 - A raw hex key without a prefix is secp256k1; `ED` + 64 hex digits is
   Ed25519.
 - A mnemonic is 12, 15, 18, 21 or 24 words from the English BIP-39 word
   list. Other word lists are not supported: such a phrase is refused with
   `invalid-secret` when it is imported. The whole secret, with the
   passphrase, must fit into 4,096 bytes of JSON; a longer passphrase is
-  refused the same way.
+  refused the same way, and so is a passphrase that is not well-formed text
+  (a lone UTF-16 surrogate).
 - Xaman Secret Numbers are stored as the family seed they encode, so
   `reveal` shows that seed, not the eight groups.
 - Importing a secret for an address that is already stored needs
@@ -207,6 +230,10 @@ not a classic address string is `invalid-container`. Functions handed
 something that is not the documented type at all (for example `null` for a
 store record or a secret) fail with one of these codes as well; an exception
 thrown by the caller's own code (a callback, a getter) passes through.
+`createSeedVault` refuses something that is not a store with
+`storage-unavailable`. The signing functions and `createVaultSigner` throw
+a plain `Error` with a fixed text for a wallet, vault, address or password
+provider of the wrong kind.
 `storage-unavailable` from `save` or `importBackup` after the store accepted
 the write means the read-back check failed and the state is unknown. For a
 new address, `has` settles it: the record is there or it is not. For an
@@ -254,12 +281,17 @@ Run `npx network-wallet-core --help` for all commands.
   `NETWORK_WALLET_CORE` to change it). A symlink or a non-regular file there is
   refused.
 - Passwords and typed secrets are read from the terminal without echo, also
-  when stdin is redirected. A typed secret is one line. A line typed with
+  when stdin is redirected (on Windows from the console). A typed secret is
+  one line; text pasted after the first line break is discarded. A line typed with
   control keys in it (arrows, Tab, Escape) is refused rather than stored
   without them. Secrets are never accepted as command-line arguments;
   surplus arguments are refused. So are options a command does not read
   (`list --out file`) and an option given twice; options are checked before
-  the vault is opened or any input is read.
+  the vault is opened or any input is read. An empty `--vault` or an empty
+  `NETWORK_WALLET_CORE` is refused, so an unset variable in a script never
+  selects another vault. A transaction or message file that names a key
+  twice is refused. When the reader of the output goes away (`list | head`),
+  the CLI stops without a message, with exit status 141.
 - For automation set `NETWORK_WALLET_CORE_PASSWORD` (and
   `NETWORK_WALLET_CORE_NEW_PASSWORD` for `change-password`) and pipe the secret
   into `import`. A mnemonic's BIP-39 passphrase is read from
@@ -317,7 +349,10 @@ The Node vault file is
 `{"format":"xrpl-seed-vault-file","version":1,"records":{"r...":{...}}}`
 (at most 4 MiB, exactly these top-level keys, records keyed by classic
 address). The file is checked as a whole: one unacceptable record makes
-every operation fail with `invalid-container` instead of being skipped. A
+every operation fail with `invalid-container` instead of being skipped. So
+does a key that appears twice anywhere in the file (two `records` blocks,
+one address twice): only the last would be read, and the next write would
+erase the other. A backup that names a key twice is refused as well. A
 write that would take the file past the limit fails with
 `storage-unavailable` and changes nothing.
 
@@ -330,7 +365,9 @@ write that would take the file past the limit fails with
   scalars and copies made inside dependencies are not under its control.
 - The password is the only protection of a stolen container. Use a long one;
   `save` and `changePassword` refuse fewer than 8 characters unless
-  `allowWeakPassword` is set, and always refuse an empty one. Passwords are
+  `allowWeakPassword` is set, and always refuse an empty one or one with a
+  NUL character (PBKDF2 ignores NUL characters at the end of a password, so
+  such a password would be shorter than it looks). Passwords are
   used as typed, without Unicode normalisation (as in the web app), so the
   same visible password entered in a different normalisation form will not
   decrypt.
@@ -344,9 +381,18 @@ write that would take the file past the limit fails with
   otherwise, so a broken lock does not make it overwrite another writer's
   records (the threat model names the remaining window); retry on
   `conflict`. A writer that cannot get the lock within 20 seconds fails with
-  `storage-unavailable`; the lock is not fair, so under heavy contention one
-  writer can wait several seconds. Something that is not a regular file at
-  `<file>.lock` is refused. Reads take no lock and create nothing. On Windows
+  `storage-unavailable`. The lock has no queue: a waiting writer that sees
+  one process take the lock again and again tries without pausing for a
+  second and so gets its turn, but under heavy contention a single write
+  can still take several seconds. A lock left by a killed writer holds the
+  next writer up for about 15 seconds. Every
+  write reads, checks and rewrites the whole file, so the cost of one write
+  grows with the number of records (about 30 ms at 1,000 and 85 ms at
+  5,000 on a laptop SSD) and loading thousands of records one at a time is
+  slow. Something that is not a regular file at
+  `<file>.lock` is refused. Reads take no lock and create nothing. An
+  operation that cannot add a record (`remove`, a password change) creates
+  no folders. On Windows
   a file cannot be replaced while it is open, so readers wait briefly while
   a live writer holds the lock and writers retry the swap for up to 5
   seconds; processes that poll the vault in a tight loop still slow writers
@@ -359,7 +405,9 @@ write that would take the file past the limit fails with
   the app keeps next to a container are preserved. The store opens database
   version 1. If an application raises the version, clients still on this
   library get `unsupported-version` until they are updated; the data is not
-  touched. Ship the new client before, or together with, the upgrade.
+  touched. Ship the new client before, or together with, the upgrade. An
+  open request the browser never answers fails with `storage-unavailable`
+  after 15 seconds.
 - Message signatures are plain signatures over the UTF-8 text, with no
   application prefix: a verifier must check that the text names its own
   purpose (domain, nonce, expiry), or a signature collected for one service

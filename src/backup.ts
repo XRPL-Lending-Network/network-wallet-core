@@ -6,6 +6,7 @@ import {
 } from "./constants.js";
 import { parseSeedVaultContainer, type SeedVaultContainer } from "./container.js";
 import { SeedVaultError } from "./errors.js";
+import { parseJsonStrict } from "./json.js";
 
 /** The exported file: the stored container as is, plus its address. It does not contain the secret. */
 export interface SeedVaultBackup {
@@ -55,7 +56,8 @@ export const parseSeedVaultBackup = (text: string): SeedVaultBackup => {
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(withoutBom(text));
+    // A repeated key is refused: two "container" entries would leave it open which one is restored.
+    parsed = parseJsonStrict(text);
   } catch {
     throw new SeedVaultError("invalid-container");
   }

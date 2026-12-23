@@ -45,6 +45,9 @@ const guard = async <T>(run: () => Promise<T>): Promise<T> => {
  * The part of `IDBFactory` the store is given. Declared here so that the
  * package's types do not need TypeScript's DOM library in a Node project.
  */
+/** Longer than any healthy open, including a schema upgrade of this small database. */
+const OPEN_TIMEOUT_MS = 15_000;
+
 export interface IndexedDbFactory {
   open(name: string, version?: number): unknown;
 }
@@ -68,9 +71,15 @@ export const createIndexedDbStore = (
         }
       };
       let gaveUp = false;
+      // A request that fires no event at all (a browser fault) must not leave every call waiting.
+      const timer = setTimeout(() => {
+        gaveUp = true;
+        reject(new SeedVaultError("storage-unavailable"));
+      }, OPEN_TIMEOUT_MS);
       request.onsuccess = () => {
+        clearTimeout(timer);
         const db = request.result;
-        // Opened after we already reported "blocked": nobody holds it.
+        // Opened after we already reported "blocked" or gave up waiting: nobody holds it.
         if (gaveUp) {
           db.close();
           return;
@@ -86,10 +95,13 @@ export const createIndexedDbStore = (
         };
         resolve(db);
       };
-      request.onerror = () =>
+      request.onerror = () => {
+        clearTimeout(timer);
         // The database exists at a higher version: retrying cannot help, the application must be updated.
         reject(request.error?.name === "VersionError" ? new SeedVaultError("unsupported-version") : request.error);
+      };
       request.onblocked = () => {
+        clearTimeout(timer);
         gaveUp = true;
         reject(new SeedVaultError("storage-unavailable"));
       };
@@ -98,6 +110,17 @@ export const createIndexedDbStore = (
       throw error;
     });
     return database;
+  };
+
+  /** Forgets the cached connection and closes it, so a connection that cannot be used does not stay open. */
+  const discard = async () => {
+    const current = database;
+    database = null;
+    try {
+      (await current)?.close();
+    } catch {
+      // It never opened, or is closed already.
+    }
   };
 
   const run = async <T>(
@@ -113,8 +136,14 @@ export const createIndexedDbStore = (
     } catch (error) {
       if (error instanceof SeedVaultError) throw error;
       // A cached connection the browser closed without telling us: open a new one, once.
-      database = null;
-      transaction = await begin();
+      await discard();
+      try {
+        transaction = await begin();
+      } catch (again) {
+        // Unusable twice (no object store): the connection is not kept open for nothing.
+        await discard();
+        throw again;
+      }
     }
     const done = transactionDone(transaction);
     let result: T;

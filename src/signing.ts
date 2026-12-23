@@ -13,13 +13,20 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
+ * The fields a transaction type declares. xrpl.js transaction types also
+ * allow any other string key; with that left in, `Omit` would keep nothing
+ * else and every object would pass.
+ */
+type KnownFields<T> = { [K in keyof T as string extends K ? never : number extends K ? never : K]: T[K] };
+
+/**
  * A transaction ready to sign: any xrpl.js transaction with `Fee`,
  * `Sequence` and `LastLedgerSequence` filled in. `Account` may be left
  * out; the signer's address is used.
  */
 export type PreparedTransaction = Transaction extends infer T
   ? T extends Transaction
-    ? Omit<T, "Account" | "Fee" | "LastLedgerSequence" | "Sequence"> & {
+    ? Omit<KnownFields<T>, "Account" | "Fee" | "LastLedgerSequence" | "Sequence"> & {
         Account?: string;
         Fee: string;
         LastLedgerSequence: number;
@@ -49,6 +56,7 @@ export interface SignedMessage {
 const REQUIRED_FIELDS = ["Fee", "Sequence", "LastLedgerSequence"] as const;
 
 const UINT32_MAX = 0xffff_ffff;
+const TF_INNER_BATCH_TXN = 0x4000_0000;
 const DROPS = /^\d{1,19}$/u;
 
 /**
@@ -70,9 +78,10 @@ const NOT_VALID = "The transaction is not a valid XRPL transaction of its type; 
 const MAX_DEPTH = 32;
 
 /**
- * A deep copy made of plain data only. Everything after this works on the
- * copy, so an object with getters, a proxy or inherited keys cannot show
- * one value to the checks and another to the signer.
+ * `toPlain` makes a deep copy of plain data only. Everything after it works
+ * on the copy, so an object or an array with getters, a proxy or inherited
+ * keys cannot show one value to the checks and another to the signer. Each
+ * property is read once.
  */
 const OBJECT_PROTOTYPE_KEYS: ReadonlySet<string> = new Set(Object.getOwnPropertyNames(Object.prototype));
 
@@ -88,6 +97,14 @@ const isPlainPrototype = (prototype: unknown): boolean => {
   return Reflect.ownKeys(prototype).every((key) => typeof key === "string" && OBJECT_PROTOTYPE_KEYS.has(key));
 };
 
+/**
+ * Array.prototype of this realm or of another: itself an array, directly
+ * above a plain root. An instance of a class that extends Array has the
+ * class's prototype here, which is not an array.
+ */
+const isPlainArrayPrototype = (prototype: unknown): boolean =>
+  prototype === Array.prototype || (Array.isArray(prototype) && isPlainPrototype(Object.getPrototypeOf(prototype)));
+
 const toPlain = (value: unknown, depth = 0): unknown => {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
@@ -95,7 +112,20 @@ const toPlain = (value: unknown, depth = 0): unknown => {
     return value;
   }
   if (typeof value !== "object" || depth > MAX_DEPTH) throw new Error(NOT_PLAIN);
-  if (Array.isArray(value)) return Array.from(value, (item) => toPlain(item, depth + 1));
+  if (Array.isArray(value)) {
+    if (!isPlainArrayPrototype(Object.getPrototypeOf(value))) throw new Error(NOT_PLAIN);
+    const length = value.length;
+    // Indexes and "length" only: no holes and no other properties.
+    if (Reflect.ownKeys(value).length !== length + 1) throw new Error(NOT_PLAIN);
+    const items: unknown[] = [];
+    // Read by index, one property at a time, never through the array's iterator.
+    for (let index = 0; index < length; index += 1) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+      if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) throw new Error(NOT_PLAIN);
+      items.push(toPlain(descriptor.value, depth + 1));
+    }
+    return items;
+  }
   if (!isPlainPrototype(Object.getPrototypeOf(value))) throw new Error(NOT_PLAIN);
   const copy: Record<string, unknown> = {};
   for (const key of Reflect.ownKeys(value)) {
@@ -147,6 +177,10 @@ const prepare = (address: string, transaction: unknown, options: SignTransaction
     throw new Error("maxFeeDrops is not a whole number of drops.");
   }
   if (BigInt(fee) > BigInt(limit)) throw new Error("The transaction Fee exceeds the fee limit (maxFeeDrops).");
+  // Set only on the transactions inside a Batch, which the Batch signature covers; never signed on its own.
+  if (typeof tx.Flags === "number" && Math.floor(tx.Flags / TF_INNER_BATCH_TXN) % 2 === 1) {
+    throw new Error("The transaction has the inner batch flag (tfInnerBatchTxn); it is signed as part of its Batch only.");
+  }
   try {
     // xrpl.js's own per-type rules (required fields, field types). On a
     // copy: it may normalise what it is given.
@@ -164,11 +198,17 @@ const prepare = (address: string, transaction: unknown, options: SignTransaction
  */
 const quietly = <T>(run: () => T): T => {
   const warn = console.warn;
-  console.warn = () => undefined;
+  let silenced = false;
+  try {
+    console.warn = () => undefined;
+    silenced = true;
+  } catch {
+    // A runtime with a frozen console: the warnings cannot be switched off there, and signing still works.
+  }
   try {
     return run();
   } finally {
-    console.warn = warn;
+    if (silenced) console.warn = warn;
   }
 };
 
@@ -178,6 +218,9 @@ const CANONICAL_DECIMAL = /^-?(?:0|[1-9]\d*)(?:\.\d*[1-9])?(?:e-?\d+)?$/u;
 /** 64-bit integers are written as hex in XRPL JSON and come back padded to 16 digits. */
 const UINT64_HEX = /^[0-9A-F]{16}$/u;
 const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/u;
+const ZERO_HASH128 = "0".repeat(32);
+/** A standard currency code as the decoder writes it (never "XRP", which has no 160-bit spelling of its own). */
+const STANDARD_CURRENCY = /^(?!XRP$)[A-Za-z0-9?!@#$%^&*<>(){}[\]|]{3}$/u;
 
 /** A decimal number as [sign, significant digits, power of ten], or null for anything else. */
 const decimalParts = (text: string): [string, string, number] | null => {
@@ -209,6 +252,10 @@ const sameText = (given: string, encoded: string): boolean => {
     const right = decimalParts(encoded);
     if (left && right) return left[0] === right[0] && left[1] === right[1] && left[2] === right[2];
   }
+  // A 128-bit hash of zeros (EmailHash, to clear it) is decoded as the empty string; both are the same 16 bytes.
+  if (encoded === "" && given === ZERO_HASH128) return true;
+  // A three-character currency code given in its 160-bit form.
+  if (STANDARD_CURRENCY.test(encoded) && given.toUpperCase() === `${"0".repeat(24)}${utf8ToHex(encoded)}${"0".repeat(10)}`) return true;
   // An X-address without a tag is another spelling of its classic address.
   if (isValidXAddress(given)) {
     const decoded = xAddressToClassicAddress(given);
@@ -288,15 +335,82 @@ export const inspectTransaction = (
   options?: SignTransactionOptions,
 ): Record<string, unknown> => {
   if (typeof address !== "string" || !XRPL_CLASSIC_ADDRESS.test(address)) throw new Error("The address is not a classic XRPL address.");
+  return check(address, transaction, options).view;
+};
+
+/** A transaction that passed every check that needs no key: the library's own copy and its encoded form. */
+interface CheckedTransaction {
+  readonly prepared: Record<string, unknown>;
+  readonly view: Record<string, unknown>;
+}
+
+/**
+ * The one reading of the caller's objects. Signing and inspection both
+ * start here, so they accept the same transactions and see the same data.
+ */
+const check = (address: string, transaction: unknown, options: SignTransactionOptions | undefined): CheckedTransaction => {
   const prepared = prepare(address, transaction, options);
-  let encoded: Record<string, unknown>;
+  let view: Record<string, unknown>;
   try {
-    encoded = quietly(() => decode(encode(prepared as unknown as Transaction)));
+    view = quietly(() => decode(encode(prepared as unknown as Transaction)));
   } catch {
     throw new Error(NOT_ENCODABLE);
   }
-  assertEncodedAsGiven(prepared, encoded, NOTHING_ADDED);
-  return encoded;
+  assertEncodedAsGiven(prepared, view, NOTHING_ADDED);
+  return { prepared, view };
+};
+
+/** Strict equality of two decoded transactions: same keys, same values, same order of array items. */
+const sameDecoded = (left: unknown, right: unknown): boolean => {
+  if (Array.isArray(left)) {
+    return Array.isArray(right) && left.length === right.length && left.every((item, index) => sameDecoded(item, right[index]));
+  }
+  if (isRecord(left)) {
+    if (!isRecord(right)) return false;
+    const keys = Object.keys(left);
+    return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && sameDecoded(left[key], right[key]));
+  }
+  return Object.is(left, right);
+};
+
+/**
+ * The master key of the wallet's own address. xrpl.js builds a regular-key
+ * wallet as the regular key pair with the master account's address; that
+ * is refused here.
+ */
+const assertMasterWallet = (wallet: unknown): void => {
+  if (!isRecord(wallet) || typeof wallet.classicAddress !== "string" || typeof wallet.privateKey !== "string") {
+    throw new Error("The wallet is not a wallet.");
+  }
+  const publicKey = wallet.publicKey;
+  let address: string | undefined;
+  try {
+    if (typeof publicKey === "string" && ACCOUNT_PUBLIC_KEY.test(publicKey)) address = deriveAddress(publicKey);
+  } catch {
+    address = undefined;
+  }
+  if (address === undefined) throw new Error("The wallet is not a wallet.");
+  if (address !== wallet.classicAddress) throw new Error("The wallet key is not the master key of its address; regular keys are not supported.");
+};
+
+/** Signs the checked copy. The signed blob must decode to exactly what inspection shows, plus the signature. */
+const signChecked = (wallet: Wallet, { prepared, view }: CheckedTransaction): SignedTransaction => {
+  if (prepared.Account !== wallet.classicAddress) throw new Error("The transaction is not for this account.");
+  let signed: SignedTransaction;
+  let encoded: Record<string, unknown>;
+  try {
+    const { hash, tx_blob: txBlob } = quietly(() => wallet.sign(toPlain(prepared) as Parameters<typeof wallet.sign>[0]));
+    signed = { hash, tx_blob: txBlob };
+    encoded = decode(txBlob);
+  } catch {
+    // The encoder's own message quotes the offending value; ours does not.
+    throw new Error(NOT_ENCODABLE);
+  }
+  assertEncodedAsGiven(prepared, encoded, SIGNATURE_FIELDS);
+  if (encoded.Account !== wallet.classicAddress || encoded.SigningPubKey !== wallet.publicKey) throw new Error(NOT_AS_GIVEN);
+  const { SigningPubKey: _key, TxnSignature: signature, ...body } = encoded;
+  if (typeof signature !== "string" || !sameDecoded(view, body)) throw new Error(NOT_AS_GIVEN);
+  return signed;
 };
 
 /**
@@ -310,21 +424,8 @@ export const signTransaction = (
   transaction: PreparedTransaction,
   options?: SignTransactionOptions,
 ): SignedTransaction => {
-  if (!isRecord(wallet) || typeof wallet.classicAddress !== "string") throw new Error("The wallet is not a wallet.");
-  const prepared = prepare(wallet.classicAddress, transaction, options);
-  let signed: SignedTransaction;
-  let encoded: Record<string, unknown>;
-  try {
-    const { hash, tx_blob: txBlob } = quietly(() => wallet.sign(toPlain(prepared) as Parameters<typeof wallet.sign>[0]));
-    signed = { hash, tx_blob: txBlob };
-    encoded = decode(txBlob);
-  } catch {
-    // The encoder's own message quotes the offending value; ours does not.
-    throw new Error(NOT_ENCODABLE);
-  }
-  assertEncodedAsGiven(prepared, encoded, SIGNATURE_FIELDS);
-  if (encoded.Account !== wallet.classicAddress || encoded.SigningPubKey !== wallet.publicKey) throw new Error(NOT_AS_GIVEN);
-  return signed;
+  assertMasterWallet(wallet);
+  return signChecked(wallet, check(wallet.classicAddress, transaction, options));
 };
 
 /**
@@ -347,6 +448,8 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  * lone UTF-16 surrogates: UTF-8 encoding would turn them into U+FFFD, so
  * the signed bytes would differ from the text shown.
  */
+const NOT_A_MESSAGE = "The message is not text, is empty, contains a NUL character or is not well-formed.";
+
 const isSafeMessage = (message: unknown): message is string =>
   typeof message === "string" && message.length > 0 && !message.includes("\u0000") && !LONE_SURROGATE.test(message);
 
@@ -355,8 +458,8 @@ const isSafeMessage = (message: unknown): message is string =>
  * Refuses anything but a non-empty string without NUL (see isSafeMessage).
  */
 export const signMessage = (wallet: Wallet, message: string): SignedMessage => {
-  if (!isRecord(wallet) || typeof wallet.privateKey !== "string") throw new Error("The wallet is not a wallet.");
-  if (!isSafeMessage(message)) throw new Error("The message is not text, is empty, contains a NUL character or is not well-formed.");
+  assertMasterWallet(wallet);
+  if (!isSafeMessage(message)) throw new Error(NOT_A_MESSAGE);
   return {
     message,
     publicKey: wallet.publicKey,
@@ -385,15 +488,17 @@ export const verifyMessage = (
   address?: string,
 ): boolean => {
   try {
-    if (!isRecord(signed) || !isSafeMessage(signed.message)) return false;
-    const { publicKey, signature, signerAddress } = signed;
+    if (!isRecord(signed)) return false;
+    // Each field is read once: what is checked is what is verified.
+    const { message, publicKey, signature, signerAddress } = signed;
+    if (!isSafeMessage(message)) return false;
     if (typeof publicKey !== "string" || !ACCOUNT_PUBLIC_KEY.test(publicKey)) return false;
     if (typeof signature !== "string" || !UPPER_HEX.test(signature)) return false;
     if (address === undefined && signerAddress === undefined) return false;
     const keyAddress = deriveAddress(publicKey);
     if (address !== undefined && keyAddress !== address) return false;
     if (signerAddress !== undefined && keyAddress !== signerAddress) return false;
-    return verify(utf8ToHex(signed.message), signature, publicKey);
+    return verify(utf8ToHex(message), signature, publicKey);
   } catch {
     return false;
   }
@@ -413,14 +518,24 @@ export interface VaultSigner {
  * decrypts the secret for that signature only and drops it afterwards.
  * No network access: submit the returned `tx_blob` yourself.
  */
-export const createVaultSigner = (vault: SeedVault, address: string, getPassword: PasswordProvider): VaultSigner => ({
-  address,
-  signTransaction: async (transaction, options) => {
-    // Everything that needs no key is checked first, so a transaction that
-    // cannot be signed is refused before the user is asked for a password.
-    inspectTransaction(address, transaction, options);
-    return vault.withWallet(address, await getPassword(address), (wallet) => signTransaction(wallet, transaction, options));
-  },
-  signMessage: async (message) =>
-    vault.withWallet(address, await getPassword(address), (wallet) => signMessage(wallet, message)),
-});
+export const createVaultSigner = (vault: SeedVault, address: string, getPassword: PasswordProvider): VaultSigner => {
+  if (!isRecord(vault) || typeof vault.withWallet !== "function") throw new Error("The vault is not a vault.");
+  if (typeof address !== "string" || !XRPL_CLASSIC_ADDRESS.test(address)) throw new Error("The address is not a classic XRPL address.");
+  if (typeof getPassword !== "function") throw new Error("The password provider is not a function.");
+  return {
+    address,
+    signTransaction: async (transaction, options) => {
+      // The caller's objects are read here, once, and everything that needs
+      // no key is checked. What is signed after the password prompt is this
+      // copy, under the fee limit given now: a change made to the objects
+      // while the user types has no effect, and a transaction that cannot
+      // be signed is refused before the password is asked for.
+      const checked = check(address, transaction, options);
+      return vault.withWallet(address, await getPassword(address), (wallet) => signChecked(wallet, checked));
+    },
+    signMessage: async (message) => {
+      if (!isSafeMessage(message)) throw new Error(NOT_A_MESSAGE);
+      return vault.withWallet(address, await getPassword(address), (wallet) => signMessage(wallet, message));
+    },
+  };
+};
