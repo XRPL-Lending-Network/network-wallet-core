@@ -7,6 +7,8 @@ import { syncBuiltinESMExports } from "node:module";
 const fault = process.env.NETWORK_WALLET_CORE_TEST_FAULT;
 const open = fsp.open;
 
+if (fault === "frozen-warn") Object.defineProperty(console, "warn", { writable: false });
+
 fsp.open = async (path, flags, mode) => {
   const handle = await open(path, flags, mode);
   // The disk fills up half way through a new file. Lock files are left alone.

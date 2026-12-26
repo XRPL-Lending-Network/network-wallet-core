@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /** What the mocked file system does wrong: a write that stops half way, no hard links, a file that appears in between. */
-const faults = { failWrites: 0, failSync: false, noLinks: false, nameTooLong: false, beforeFallback: null as (() => void) | null };
+const faults = { failWrites: 0, failSync: false, noLinks: false, nameTooLong: false, beforeLinkFailure: null as (() => void) | null };
 const calls = { created: [] as string[] };
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -27,8 +27,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...original,
     link: (async (...args: Parameters<typeof original.link>) => {
       if (faults.noLinks) {
-        const hook = faults.beforeFallback;
-        faults.beforeFallback = null;
+        const hook = faults.beforeLinkFailure;
+        faults.beforeLinkFailure = null;
         hook?.();
         throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM" });
       }
@@ -70,7 +70,7 @@ afterEach(() => {
   faults.failSync = false;
   faults.noLinks = false;
   faults.nameTooLong = false;
-  faults.beforeFallback = null;
+  faults.beforeLinkFailure = null;
   calls.created = [];
 });
 
@@ -169,7 +169,7 @@ describe("writeNewFile", () => {
     if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
     // The text went to another name first.
     expect(calls.created).toHaveLength(1);
-    expect(calls.created[0]).toMatch(/backup\.json\.[0-9a-f]{12}\.tmp$/u);
+    expect(calls.created[0]).toMatch(/\.wallet-backup-[0-9a-f]{24}\.tmp$/u);
   });
 
   it("never replaces a file", async () => {
@@ -184,9 +184,6 @@ describe("writeNewFile", () => {
     const path = target();
     const elsewhere = join(path, "..", "elsewhere");
     symlinkSync(elsewhere, path);
-    await expect(writeNewFile(path, TEXT)).rejects.toMatchObject({ code: "EEXIST" });
-    expect(existsSync(elsewhere)).toBe(false);
-    faults.noLinks = true;
     await expect(writeNewFile(path, TEXT)).rejects.toMatchObject({ code: "EEXIST" });
     expect(existsSync(elsewhere)).toBe(false);
     expect(names(path)).toEqual(["backup.json"]);
@@ -209,64 +206,39 @@ describe("writeNewFile", () => {
     expect(names(path)).toEqual([]);
   });
 
-  it("writes the file where hard links do not exist", async () => {
+  it("leaves the destination absent if the filesystem refuses hard links", async () => {
     const path = target();
     faults.noLinks = true;
-    await writeNewFile(path, TEXT);
-    expect(readFileSync(path, "utf8")).toBe(TEXT);
-    expect(names(path)).toEqual(["backup.json"]);
-    if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
+    await expect(writeNewFile(path, TEXT)).rejects.toMatchObject({ code: "EPERM" });
+    expect(names(path)).toEqual([]);
+    expect(calls.created).toHaveLength(1);
+    expect(calls.created[0]).not.toBe(path);
   });
 
-  it("writes a file whose name leaves no room for the temporary name", async () => {
+  it("leaves the destination absent if a temporary file cannot be created", async () => {
     const path = target();
     faults.nameTooLong = true;
-    await writeNewFile(path, TEXT);
-    expect(readFileSync(path, "utf8")).toBe(TEXT);
-    expect(names(path)).toEqual(["backup.json"]);
-    // Still never replaces a file, and still leaves nothing incomplete.
-    await expect(writeNewFile(path, "other")).rejects.toMatchObject({ code: "EEXIST" });
-    expect(readFileSync(path, "utf8")).toBe(TEXT);
-    const second = target();
-    calls.created = [];
-    faults.failWrites = 1;
-    await expect(writeNewFile(second, TEXT)).rejects.toMatchObject({ code: "ENOSPC" });
-    expect(names(second)).toEqual([]);
-  });
-
-  it("writes a file under a name of 245 characters, with no temporary file", async () => {
-    // 245 and the 17 of a temporary name are more than the 255 a file name may have.
-    // Windows reports such a temporary name as a missing file, so nothing is injected here.
-    const directory = tempDir();
-    const name = `${"b".repeat(240)}.json`;
-    calls.created = [];
-    await writeNewFile(join(directory, name), TEXT);
-    expect(readdirSync(directory)).toEqual([name]);
-    expect(readFileSync(join(directory, name), "utf8")).toBe(TEXT);
-    expect(calls.created).toHaveLength(1);
-    await expect(writeNewFile(join(directory, name), "other")).rejects.toMatchObject({ code: "EEXIST" });
-    // A name of 238 characters still leaves room for the temporary name.
-    const shorter = `${"c".repeat(233)}.json`;
-    calls.created = [];
-    await writeNewFile(join(directory, shorter), TEXT);
-    expect(calls.created).toHaveLength(1);
-    expect(calls.created[0]).toMatch(/\.[0-9a-f]{12}\.tmp$/u);
-    expect(readdirSync(directory).sort()).toEqual([name, shorter].sort());
-  });
-
-  it("removes its own incomplete file where hard links do not exist", async () => {
-    const path = target();
-    faults.noLinks = true;
-    faults.failWrites = 2;
-    await expect(writeNewFile(path, TEXT)).rejects.toMatchObject({ code: "ENOSPC" });
+    await expect(writeNewFile(path, TEXT)).rejects.toMatchObject({ code: "ENAMETOOLONG" });
     expect(names(path)).toEqual([]);
   });
 
-  it("keeps a file that appeared in between where hard links do not exist", async () => {
+  it("uses a separate temporary file even for a long destination name", async () => {
+    const directory = tempDir();
+    const name = `${"b".repeat(240)}.json`;
+    const path = join(directory, name);
+    await writeNewFile(path, TEXT);
+    expect(readdirSync(directory)).toEqual([name]);
+    expect(readFileSync(path, "utf8")).toBe(TEXT);
+    expect(calls.created).toHaveLength(1);
+    expect(calls.created[0]).toMatch(/\.wallet-backup-[0-9a-f]{24}\.tmp$/u);
+    await expect(writeNewFile(path, "other")).rejects.toMatchObject({ code: "EEXIST" });
+  });
+
+  it("keeps a file that appears before a failed publication", async () => {
     const path = target();
     faults.noLinks = true;
-    faults.beforeFallback = () => writeFileSync(path, "mine");
-    await expect(writeNewFile(path, TEXT)).rejects.toMatchObject({ code: "EEXIST" });
+    faults.beforeLinkFailure = () => writeFileSync(path, "mine");
+    await expect(writeNewFile(path, TEXT)).rejects.toMatchObject({ code: "EPERM" });
     expect(readFileSync(path, "utf8")).toBe("mine");
     expect(names(path)).toEqual(["backup.json"]);
   });

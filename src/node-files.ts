@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { link, open, unlink, type FileHandle } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 /**
  * Flags for opening what should be a regular file. Without O_NONBLOCK,
@@ -67,45 +67,19 @@ const createAndFlush = async (path: string, text: string): Promise<void> => {
   }
 };
 
-/** What the temporary name adds to a file name: ".<12 hex>.tmp". */
-const TEMPORARY_SUFFIX_LENGTH = 17;
-/** The longest file name of the common file systems, in bytes (ext4, APFS) or UTF-16 units (NTFS). */
-const MAX_NAME_LENGTH = 255;
-
 /**
- * Writes `text` to a new file at `path`. Nothing that exists there is
- * replaced (the error then has the code EEXIST), and the file gets its
- * name only when it is complete and flushed to disk: the text goes to a
- * temporary file next to it, and a hard link then gives that file the
- * name. A hard link never replaces a file and never follows a symlink. On
- * a file system without hard links (FAT, exFAT), and for a name so long
- * that the temporary name next to it cannot exist, the file is created
- * under its own name and removed again if it cannot be completed.
+ * Publishes a complete, flushed file without replacing an existing entry.
+ * The temporary name is independent of the destination's name length.
+ * A filesystem that cannot create the hard link cannot publish the file.
  */
 export const writeNewFile = async (path: string, text: string): Promise<void> => {
-  const underOwnName = async () => {
-    await createAndFlush(path, text);
-    await syncDirectory(dirname(path)).catch(() => undefined);
-  };
-  // The length decides: Windows reports a name that is too long as a
-  // missing file. The error code covers file systems with a lower limit.
-  if (Buffer.byteLength(basename(path), "utf8") + TEMPORARY_SUFFIX_LENGTH > MAX_NAME_LENGTH) return underOwnName();
-  const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  const directory = dirname(path);
+  const temporary = join(directory, `.wallet-backup-${randomBytes(12).toString("hex")}.tmp`);
+  await createAndFlush(temporary, text);
   try {
-    await createAndFlush(temporary, text);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENAMETOOLONG") throw error;
-    return underOwnName();
-  }
-  try {
-    try {
-      await link(temporary, path);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
-      await createAndFlush(path, text);
-    }
+    await link(temporary, path);
   } finally {
     await removeOwn(temporary);
   }
-  await syncDirectory(dirname(path)).catch(() => undefined);
+  await syncDirectory(directory).catch(() => undefined);
 };

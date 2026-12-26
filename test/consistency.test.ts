@@ -336,6 +336,42 @@ describe("a console that cannot be changed", () => {
     }
     expect(signTransaction(wallet, payment()).tx_blob).toBe(wallet.sign(payment()).tx_blob);
   });
+
+  it("can require warning suppression before asking for the password", async () => {
+    const { address, vault } = await stored();
+    const getPassword = vi.fn(() => PASSWORD);
+    const signer = createVaultSigner(vault, address, getPassword);
+    const warnings = vi.fn();
+    const descriptor = Object.getOwnPropertyDescriptor(console, "warn")!;
+    const options = { requireSilentWarnings: true };
+    Object.defineProperty(console, "warn", { ...descriptor, value: warnings, writable: false });
+    try {
+      expect(() => inspectTransaction(address, payment(), options)).toThrow(/Cannot suppress xrpl.js warnings/u);
+      expect(() => signTransaction(wallet, payment(), options)).toThrow(/Cannot suppress xrpl.js warnings/u);
+      await expect(signer.signTransaction(payment(), options)).rejects.toThrow(/Cannot suppress xrpl.js warnings/u);
+      expect(getPassword).not.toHaveBeenCalled();
+      expect(warnings).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(console, "warn", descriptor);
+    }
+    await expect(signer.signTransaction(payment(), options)).resolves.toMatchObject({ tx_blob: wallet.sign(payment()).tx_blob });
+  });
+
+  it("keeps the warning requirement through the password callback", async () => {
+    const { address, vault } = await stored();
+    const descriptor = Object.getOwnPropertyDescriptor(console, "warn")!;
+    const options = { requireSilentWarnings: true };
+    const signer = createVaultSigner(vault, address, () => {
+      options.requireSilentWarnings = false;
+      Object.defineProperty(console, "warn", { ...descriptor, writable: false });
+      return PASSWORD;
+    });
+    try {
+      await expect(signer.signTransaction(payment(), options)).rejects.toThrow(/Cannot suppress xrpl.js warnings/u);
+    } finally {
+      Object.defineProperty(console, "warn", descriptor);
+    }
+  });
 });
 
 describe("secrets of an incomplete shape", () => {

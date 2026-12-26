@@ -165,9 +165,9 @@ outside the callback.
   to, and it does not judge the content of a transaction. Fields the XRPL
   protocol itself leaves outside the signature (for example `BatchSigners`)
   are carried as given.
-- xrpl.js prints warnings that quote the input for some transactions; they
-  are switched off while the library calls it. In a runtime where
-  `console.warn` cannot be replaced (a frozen console) they are printed.
+- xrpl.js warnings can include transaction input. The library suppresses
+  them when it can replace `console.warn`. Set `requireSilentWarnings: true`
+  to reject inspection and signing if suppression is unavailable.
 - `signMessage` signs only a non-empty string without NUL and without lone
   UTF-16 surrogates. Every ledger signing payload (transactions `STX\0`,
   multi-signatures `SMT\0`, payment channel claims `CLM\0`, batches `BCH\0`,
@@ -309,14 +309,15 @@ Run `npx network-wallet-core --help` for all commands.
 - `sign-tx` prints the transaction as it is encoded and signed (every field,
   the transaction's own flags spelled out, anything outside printable ASCII
   escaped) and asks for confirmation; `--yes` skips the question. `--max-fee <drops>` raises the
-  1 XRP fee limit.
-- `reveal` and `remove` need `--yes`; `remove` asks no password (anyone who
-  can run it can delete the file as well). `export-backup` never replaces an
-  existing file. The backup is written to `<out>.<12 hex>.tmp`, flushed to
-  disk and only then given its name, so a failed export leaves nothing at
-  `--out`; a crash at that moment can leave the temporary file behind. On a
-  file system without hard links (FAT, exFAT) the file is created under its
-  own name and removed again if it cannot be completed.
+  1 XRP fee limit. `--require-silent-warnings` refuses to inspect or sign
+  if xrpl.js warnings cannot be suppressed. The CLI still prints its own
+  transaction preview for review.
+- `reveal` and `remove` need `--yes`. `remove` asks no password (anyone who
+  can run it can delete the file as well).
+- `export-backup` writes and flushes a temporary file next to the destination.
+  A hard link publishes the complete backup without replacing an existing
+  file. Choose a destination that supports hard links. A crash before
+  publication can leave the temporary file behind.
 - `verify-message` prints the address the signature was checked against
   (`--address`, otherwise the one the file names) and the message.
 - Error messages are fixed texts: they do not repeat file contents, paths or
@@ -381,10 +382,12 @@ write that would take the file past the limit fails with
 - Changing the password does not revoke older copies of the container
   (backups, the `previous` value `changePassword` returns): they still open
   with the old password.
-- File store: writers hold a lock file (with a random token), refresh it
-  while they work, and break only a lock untouched for 15 seconds (or dated
-  that far in the future); a lock that was moved is never put back. A
-  writer keeps its temporary file in a folder of its own,
+- File store: each writer publishes a lock directory at `<file>.lock` with
+  a unique owner marker already inside. The writer refreshes its marker
+  while it works. It releases the lock by removing its marker and the
+  empty directory. A later owner's nonempty lock survives that removal.
+  Locks untouched for 15 seconds (or dated that far in the future) may
+  be moved aside. A writer keeps its temporary file in a folder of its own,
   `<file>.<12 hex>.tmp/`. A writer that gets the lock first renames every
   such folder it finds, removes the file in it and then reads the vault.
   Before replacing the file a writer checks that the lock and the file are
@@ -392,9 +395,9 @@ write that would take the file past the limit fails with
   stalls after that check until its lock is broken finds its folder moved
   and its file gone, has nothing left to rename and fails with `conflict`
   as well, so a broken lock does not make it overwrite another writer's
-  records; retry on `conflict`. This holds between programs that use 1.0.2
-  or later: a writer of an earlier version keeps no such folder and is not
-  held back. A write fails with `storage-unavailable` when the directory
+  records. Retry on `conflict`. Upgrade all processes that write the same
+  vault together because earlier builds use a different lock protocol.
+  A write fails with `storage-unavailable` when the directory
   cannot be listed, such a folder cannot be moved or, off Windows, the
   file in it cannot be removed. On Windows a folder cannot be moved for as
   long as a stalled writer has its temporary file open. A writer that cannot get the lock within 20 seconds fails with
@@ -408,14 +411,17 @@ write that would take the file past the limit fails with
   5,000 on a laptop SSD) and loading thousands of records one at a time is
   slow. A write also lists the directory of the vault, which costs about
   8 ms more with 20,000 other files in it; a vault is best kept in a folder
-  of its own. Something that is not a regular file at
-  `<file>.lock` (a directory, a FIFO) is refused at once. Reads take no lock and create nothing. An
+  of its own. Unexpected entries at `<file>.lock`, such as a FIFO or a
+  directory with unrelated files, are refused. Reads take no lock and create nothing. An
   operation that cannot add a record (`remove`, a password change) creates
   no folders. On Windows
   a file cannot be replaced while it is open, so readers wait briefly while
   a live writer holds the lock and writers retry the swap for up to 5
   seconds; processes that poll the vault in a tight loop still slow writers
-  down. A leftover `<file>.<12 hex>.tmp` folder is moved and removed by the
+  down. If a process stops while preparing its lock, it can leave an
+  unpublished `<file>.<12 hex>.claim` directory. Only the public
+  `<file>.lock` path gates access to the vault.
+  A leftover `<file>.<12 hex>.tmp` folder is moved and removed by the
   next write. What stays behind under `<file>.<12 hex>.stale` is removed
   once it is older than a minute, and so is a temporary file left by a
   version before 1.0.2, except on Windows, where such a file has to be

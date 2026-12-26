@@ -33,6 +33,7 @@ Commands:
   list                                       List stored addresses
   sign-tx <address> [file] [--max-fee drops] Sign a prepared transaction JSON (file or stdin);
                                              shows it and asks to confirm unless --yes
+         [--require-silent-warnings]         Refuse if xrpl.js warnings cannot be suppressed
   sign-message <address> <message>           Sign a text message
   verify-message <json-file> [--address r..] Verify a sign-message result
   change-password <address>                  Re-encrypt under a new password
@@ -293,7 +294,7 @@ const OPTIONS: Record<string, readonly string[]> = {
   remove: ["yes"],
   reveal: ["yes"],
   "sign-message": [],
-  "sign-tx": ["max-fee", "yes"],
+  "sign-tx": ["max-fee", "require-silent-warnings", "yes"],
   "verify-message": ["address"],
 };
 
@@ -350,6 +351,7 @@ const parseCommandLine = () => {
         "max-fee": { type: "string" },
         out: { type: "string" },
         overwrite: { type: "boolean" },
+        "require-silent-warnings": { type: "boolean" },
         type: { type: "string" },
         vault: { type: "string" },
         yes: { type: "boolean" },
@@ -491,7 +493,10 @@ const main = async () => {
       if (!args[1] && process.stdin.isTTY) fail("sign-tx: give the transaction file, or pipe the JSON in.");
       const maxFee = values["max-fee"];
       if (maxFee !== undefined && !/^\d{1,19}$/u.test(maxFee)) fail("--max-fee must be a whole number of drops.");
-      const options = maxFee === undefined ? {} : { maxFeeDrops: maxFee };
+      const options = {
+        maxFeeDrops: maxFee,
+        requireSilentWarnings: values["require-silent-warnings"] === true,
+      };
       const text = args[1] ? await readTextFile(args[1], "sign-tx") : await readStdin();
       let transaction: PreparedTransaction;
       try {
@@ -556,6 +561,10 @@ const main = async () => {
       } catch (error) {
         if (isSeedVaultError(error)) throw error;
         if ((error as NodeJS.ErrnoException).code === "EEXIST") fail("export-backup: the output file exists; choose another --out.");
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOTSUP" || code === "EOPNOTSUPP" || code === "EXDEV") {
+          fail("export-backup: the destination does not support atomic publication with a hard link.");
+        }
         fail("export-backup: the output file cannot be written.");
       }
       printJson({ address, file: out });

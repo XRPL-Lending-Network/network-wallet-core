@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- File store: publish a lock directory with a unique owner marker. A delayed
+  release can remove its own marker and an empty directory only. Upgrade
+  all processes that write the same vault together.
+- CLI: publish backups only after flushing a temporary file. The temporary
+  name is independent of the destination name. If the destination cannot
+  create a hard link, export fails without creating a partial backup.
+- Add `requireSilentWarnings` to transaction inspection and signing, and
+  `--require-silent-warnings` to `sign-tx`. When requested, the command
+  refuses to proceed if xrpl.js warnings cannot be suppressed.
+
 ## [1.0.2] - 2026-12-26
 
 Fixes from an external review of 1.0.1. Formats are unchanged.

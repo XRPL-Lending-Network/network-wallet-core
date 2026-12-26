@@ -68,6 +68,8 @@ export const DEFAULT_MAX_FEE_DROPS = 1_000_000n;
 export interface SignTransactionOptions {
   /** Refuse a Fee above this many drops (default DEFAULT_MAX_FEE_DROPS). */
   maxFeeDrops?: bigint | number | string;
+  /** Refuse to inspect or sign if xrpl.js warnings cannot be suppressed. */
+  requireSilentWarnings?: boolean;
 }
 
 const NOT_PLAIN = "The transaction is not plain JSON data.";
@@ -181,30 +183,21 @@ const prepare = (address: string, transaction: unknown, options: SignTransaction
   if (typeof tx.Flags === "number" && Math.floor(tx.Flags / TF_INNER_BATCH_TXN) % 2 === 1) {
     throw new Error("The transaction has the inner batch flag (tfInnerBatchTxn); it is signed as part of its Batch only.");
   }
-  try {
-    // xrpl.js's own per-type rules (required fields, field types). On a
-    // copy: it may normalise what it is given.
-    quietly(() => validate(toPlain(tx) as Record<string, unknown>));
-  } catch {
-    throw new Error(NOT_VALID);
-  }
   return tx;
 };
 
-/**
- * xrpl.js reports some problems with `console.warn` and quotes the input
- * in them. This library logs nothing: the dependency is run with its
- * warnings switched off (both calls are synchronous).
- */
-const quietly = <T>(run: () => T): T => {
+/** xrpl.js warnings can include input. Strict callers require suppression before calling it. */
+const quietly = <T>(requireSilentWarnings: boolean, run: () => T): T => {
   const warn = console.warn;
+  const mute = () => undefined;
   let silenced = false;
   try {
-    console.warn = () => undefined;
-    silenced = true;
+    console.warn = mute;
+    silenced = console.warn === mute;
   } catch {
-    // A runtime with a frozen console: the warnings cannot be switched off there, and signing still works.
+    // Some runtimes freeze the console.
   }
+  if (requireSilentWarnings && !silenced) throw new Error("Cannot suppress xrpl.js warnings in this runtime.");
   try {
     return run();
   } finally {
@@ -342,6 +335,7 @@ export const inspectTransaction = (
 interface CheckedTransaction {
   readonly prepared: Record<string, unknown>;
   readonly view: Record<string, unknown>;
+  readonly requireSilentWarnings: boolean;
 }
 
 /**
@@ -350,14 +344,22 @@ interface CheckedTransaction {
  */
 const check = (address: string, transaction: unknown, options: SignTransactionOptions | undefined): CheckedTransaction => {
   const prepared = prepare(address, transaction, options);
-  let view: Record<string, unknown>;
-  try {
-    view = quietly(() => decode(encode(prepared as unknown as Transaction)));
-  } catch {
-    throw new Error(NOT_ENCODABLE);
-  }
+  const requireSilentWarnings = options?.requireSilentWarnings === true;
+  const view = quietly(requireSilentWarnings, () => {
+    try {
+      // Check per-type rules on a copy because xrpl.js may normalise its input.
+      validate(toPlain(prepared) as Record<string, unknown>);
+    } catch {
+      throw new Error(NOT_VALID);
+    }
+    try {
+      return decode(encode(prepared as unknown as Transaction));
+    } catch {
+      throw new Error(NOT_ENCODABLE);
+    }
+  });
   assertEncodedAsGiven(prepared, view, NOTHING_ADDED);
-  return { prepared, view };
+  return { prepared, view, requireSilentWarnings };
 };
 
 /** Strict equality of two decoded transactions: same keys, same values, same order of array items. */
@@ -394,18 +396,17 @@ const assertMasterWallet = (wallet: unknown): void => {
 };
 
 /** Signs the checked copy. The signed blob must decode to exactly what inspection shows, plus the signature. */
-const signChecked = (wallet: Wallet, { prepared, view }: CheckedTransaction): SignedTransaction => {
+const signChecked = (wallet: Wallet, { prepared, view, requireSilentWarnings }: CheckedTransaction): SignedTransaction => {
   if (prepared.Account !== wallet.classicAddress) throw new Error("The transaction is not for this account.");
-  let signed: SignedTransaction;
-  let encoded: Record<string, unknown>;
-  try {
-    const { hash, tx_blob: txBlob } = quietly(() => wallet.sign(toPlain(prepared) as Parameters<typeof wallet.sign>[0]));
-    signed = { hash, tx_blob: txBlob };
-    encoded = decode(txBlob);
-  } catch {
-    // The encoder's own message quotes the offending value; ours does not.
-    throw new Error(NOT_ENCODABLE);
-  }
+  const { signed, encoded } = quietly(requireSilentWarnings, () => {
+    try {
+      const { hash, tx_blob } = wallet.sign(toPlain(prepared) as Parameters<typeof wallet.sign>[0]);
+      return { signed: { hash, tx_blob }, encoded: decode(tx_blob) };
+    } catch {
+      // The encoder's own message quotes the offending value.
+      throw new Error(NOT_ENCODABLE);
+    }
+  });
   assertEncodedAsGiven(prepared, encoded, SIGNATURE_FIELDS);
   if (encoded.Account !== wallet.classicAddress || encoded.SigningPubKey !== wallet.publicKey) throw new Error(NOT_AS_GIVEN);
   const { SigningPubKey: _key, TxnSignature: signature, ...body } = encoded;

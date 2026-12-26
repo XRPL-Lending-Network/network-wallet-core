@@ -13,6 +13,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -26,15 +27,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 /**
  * Errors to throw from fs calls, consumed in order. `on` is the ending of
- * the path the call is made on (".lock" when left out; for a rename, of the
- * path that is renamed); a fault for "open" applies to the exclusive create
- * only.
+ * the path the call is made on (".lock" when left out). Lock acquisition
+ * and release match the public lock path. Other renames match the source.
  */
 let faults: Array<{ fn: "lstat" | "mkdir" | "open" | "readdir" | "rename" | "unlink"; on?: string; code: string; times: number }> = [];
 /** Called once right before the writer renames its temporary file over the vault. */
 let beforeSwap: (() => Promise<void>) | null = null;
 /** Called once right before a waiter moves a lock aside. */
 let beforeBreak: (() => void) | null = null;
+let beforeReleaseDirectory: (() => void) | null = null;
 /** Called once when a writer is about to move the folder of another writer aside. */
 let onEvict: (() => void) | null = null;
 /** Called once, with the path, right before the file in a folder that was moved aside is removed. */
@@ -104,14 +105,19 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       if (isTemporary(args[0])) await take(() => beforeSwap, () => (beforeSwap = null))?.();
       else if (String(args[0]).endsWith(".lock")) take(() => beforeBreak, () => (beforeBreak = null))?.();
       else if (String(args[0]).endsWith(".tmp")) take(() => onEvict, () => (onEvict = null))?.();
-      injected("rename", args[0]);
+      injected("rename", String(args[0]).endsWith(".claim") ? args[1] : args[0]);
       return original.rename(...args);
     }) as typeof original.rename,
     unlink: (async (...args: Parameters<typeof original.unlink>) => {
       if (String(args[0]).endsWith(MOVED_FILE)) await take(() => beforeRemoval, () => (beforeRemoval = null))?.(String(args[0]));
-      injected("unlink", args[0]);
+      const lock = /\.lock[\\/]\d+-[0-9a-f]{32}$/u.test(String(args[0]));
+      injected("unlink", lock ? join(String(args[0]), "..") : args[0]);
       return original.unlink(...args);
     }) as typeof original.unlink,
+    rmdir: (async (...args: Parameters<typeof original.rmdir>) => {
+      if (String(args[0]).endsWith(".lock")) take(() => beforeReleaseDirectory, () => (beforeReleaseDirectory = null))?.();
+      return original.rmdir(...args);
+    }) as typeof original.rmdir,
   };
 });
 
@@ -133,12 +139,15 @@ const C = addressOf(73);
 const untyped = <T>(value: unknown) => value as T;
 
 const longAgo = () => new Date(Date.now() - 20_000);
+const ownerMarker = (path: string) => join(`${path}.lock`, readdirSync(`${path}.lock`)[0]!);
+const ageLock = (path: string) => utimesSync(ownerMarker(path), longAgo(), longAgo());
 const onlyPosix = process.platform === "win32";
 
 afterEach(() => {
   faults = [];
   beforeSwap = null;
   beforeBreak = null;
+  beforeReleaseDirectory = null;
   onEvict = null;
   beforeRemoval = null;
   afterSizeCheck = null;
@@ -237,10 +246,27 @@ describe("file store lock under interference", () => {
     }
   });
 
+  it("keeps a new owner's directory when the previous holder finishes releasing", async () => {
+    const path = join(tempDir(), "vault.json");
+    const lock = `${path}.lock`;
+    const nextOwner = `2-${"a".repeat(32)}`;
+    beforeReleaseDirectory = () => {
+      // The previous owner removed its marker and another writer took the lock.
+      rmdirSync(lock);
+      const ready = `${path}.ready`;
+      mkdirSync(ready);
+      writeFileSync(join(ready, nextOwner), "");
+      renameSync(ready, lock);
+    };
+
+    await createFileStore(path).add({ address: A, container });
+    expect(readdirSync(lock)).toEqual([nextOwner]);
+  });
+
   it("gives up on a lock it may never create after a short time, not after the whole lock wait", async () => {
     const path = join(tempDir(), "vault.json");
     const store = createFileStore(path);
-    faults = [{ fn: "open", code: "EPERM", times: Number.MAX_SAFE_INTEGER }];
+    faults = [{ fn: "rename", code: "EPERM", times: Number.MAX_SAFE_INTEGER }];
     const started = Date.now();
     await expect(store.add({ address: A, container })).rejects.toMatchObject({ code: "storage-unavailable" });
     expect(Date.now() - started).toBeLessThan(12_000);
@@ -252,7 +278,7 @@ describe("file store lock under interference", () => {
     const path = join(tempDir(), "vault.json");
     const store = createFileStore(path);
     // Windows only: elsewhere a refused create is final.
-    faults = process.platform === "win32" ? [{ fn: "open", code: "EPERM", times: 3 }] : [];
+    faults = process.platform === "win32" ? [{ fn: "rename", code: "EPERM", times: 3 }] : [];
     await expect(store.add({ address: A, container })).resolves.toBeUndefined();
     await expect(store.listAddresses()).resolves.toEqual([A]);
   });
@@ -288,7 +314,7 @@ describe("file store: a writer whose lock was broken", () => {
     beforeSwap = async () => {
       // The first writer has passed its last check. It now stalls for longer
       // than the stale limit, without refreshing its lock.
-      utimesSync(`${path}.lock`, longAgo(), longAgo());
+      ageLock(path);
       other = second.add({ address: C, container }).then(() => "stored", (error: { code: string }) => error.code);
       await other;
     };
@@ -315,7 +341,7 @@ describe("file store: a writer whose lock was broken", () => {
       let other: Promise<string> | null = null;
       beforeSwap = () =>
         new Promise<void>((resume) => {
-          utimesSync(`${path}.lock`, longAgo(), longAgo());
+          ageLock(path);
           // A few turns of the event loop earlier or later, round by round.
           onEvict = () => {
             let turns = round % 4;
@@ -342,12 +368,15 @@ describe("file store: a writer whose lock was broken", () => {
     // The file is read twice in a write: when it is loaded and in the last check.
     const onSecondRead = () => {
       if (seen.sizeChecks < 2) afterSizeCheck = onSecondRead;
-      else writeFileSync(`${path}.lock`, "2:other");
+      else {
+        rmSync(ownerMarker(path));
+        writeFileSync(join(`${path}.lock`, `2-${"a".repeat(32)}`), "");
+      }
     };
     afterSizeCheck = onSecondRead;
     await expect(store.add({ address: B, container })).rejects.toMatchObject({ code: "conflict" });
     expect(readFileSync(path, "utf8")).toBe(before);
-    expect(readFileSync(`${path}.lock`, "utf8")).toBe("2:other");
+    expect(readdirSync(`${path}.lock`)).toEqual([`2-${"a".repeat(32)}`]);
   });
 
   it("refuses to write while the folder of another writer cannot be moved", async () => {
@@ -530,13 +559,13 @@ describe("file store: a lock moved aside by mistake", () => {
     const store = createFileStore(path);
     let lockDuringWrite: string | null = null;
     beforeSwap = async () => {
-      lockDuringWrite = readFileSync(`${path}.lock`, "utf8");
+      lockDuringWrite = readdirSync(`${path}.lock`)[0]!;
     };
     const started = Date.now();
     await store.add({ address: A, container });
     // The writer went on under a lock of its own, at once: a lock that had
     // been put back would have kept it waiting until that lock was stale.
-    expect(lockDuringWrite).toMatch(new RegExp(`^${process.pid}:[0-9a-f]{32}$`, "u"));
+    expect(lockDuringWrite).toMatch(new RegExp(`^${process.pid}-[0-9a-f]{32}$`, "u"));
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(readdirSync(join(path, ".."))).toEqual(["vault.json"]);
   });
@@ -550,7 +579,8 @@ describe("file store: a lock moved aside by mistake", () => {
     beforeSwap = async () => {
       // The first writer holds a fresh lock and has passed its last check.
       // A waiter that took the lock for a stale one moves it and writes.
-      rmSync(`${path}.lock`);
+      rmSync(ownerMarker(path));
+      rmdirSync(`${path}.lock`);
       other = second.add({ address: C, container }).then(() => "stored", (error: { code: string }) => error.code);
       await other;
     };

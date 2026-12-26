@@ -29,7 +29,8 @@ const LOCK_DENIED_MS = 5_000;
 const LOCK_HURRY_MS = 1_000;
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 /** The process part of a lock token. */
-const tokenOwner = (token: string) => token.slice(0, token.indexOf(":") + 1);
+const tokenOwner = (token: string) => token.slice(0, token.indexOf("-"));
+const OWNER_TOKEN = /^\d+-[0-9a-f]{32}$/u;
 const LEFTOVER_AGE_MS = 60_000;
 /** The name of a writer's temporary file inside the folder it makes for it. */
 const HOLDER_FILE = "next";
@@ -51,8 +52,6 @@ const removeFile = async (file: string) => {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** A record is about 1 KiB at most in normal use; a larger file is not a vault file. */
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
-/** A lock token is "<pid>:<32 hex>"; nothing longer is read from a lock file. */
-const MAX_LOCK_BYTES = 128;
 const READ_RETRIES = 5;
 /** Windows: how long a reader stays out of a writer's way (see readVaultText). */
 const READER_YIELD_MS = 15;
@@ -120,10 +119,11 @@ const serializeFile = (records: Map<string, SeedVaultContainer>): string => {
  *   the writer's own (`<path>.<12 hex>.tmp/`), fsynced and renamed over the
  *   old file (then the directory is fsynced on POSIX), so a crash leaves
  *   the old file or the new one.
- * - Every write holds a lock file (`<path>.lock`, created exclusively,
- *   holding a random token). The holder refreshes its mtime while it works;
- *   only a lock left untouched for LOCK_STALE_MS (a crashed holder) is
- *   broken. A lock is never put back once it was moved.
+ * - Every write holds a lock directory (`<path>.lock`) containing a marker
+ *   named for its owner. The holder refreshes the marker while it works.
+ *   Only an expired lock can be reclaimed, and a moved lock stays moved.
+ *   Removing an owner's marker and then an empty directory cannot remove
+ *   a later owner's nonempty lock.
  * - A writer that got the lock moves the folder of every other writer
  *   aside and only then reads the vault (see evictLeftovers).
  * - Before replacing the file, a writer checks that the lock still holds
@@ -154,7 +154,7 @@ export const createFileStore = (file: string): SeedVaultStore => {
     if (yieldToWriter && process.platform === "win32") {
       // Only for a lock a live writer could hold: a leftover one must not slow every read.
       const writerActive = () =>
-        lstat(lockPath).then((info) => info.isFile() && Math.abs(Date.now() - info.mtimeMs) <= LOCK_STALE_MS, () => false);
+        inspectLock().then((info) => info !== null && info.mtimeMs !== null && Math.abs(Date.now() - info.mtimeMs) <= LOCK_STALE_MS, () => false);
       for (let round = 0; round < READER_YIELD_ROUNDS && (await writerActive()); round += 1) await sleep(READER_YIELD_MS);
     }
     for (let attempt = 0; ; attempt += 1) {
@@ -198,20 +198,33 @@ export const createFileStore = (file: string): SeedVaultStore => {
     return { records: text === null ? new Map() : parseFile(text), text };
   };
 
-  /** The token in the lock file; null when there is no lock file or it cannot be read. */
-  const readLockToken = async (): Promise<string | null> => {
+  const ownsLock = (token: string) => lstat(join(lockPath, token)).then((info) => info.isFile(), () => false);
+
+  /** A published lock contains one owner marker. An empty directory was released. */
+  const directoryToken = async (path: string): Promise<string | null> => {
+    const entries = await readdir(path);
+    if (entries.length === 0) return null;
+    const token = entries[0]!;
+    if (entries.length !== 1 || !OWNER_TOKEN.test(token)) throw new SeedVaultError("storage-unavailable");
+    return token;
+  };
+
+  const inspectLock = async (): Promise<{ token: string | null; mtimeMs: number | null } | null> => {
     try {
-      const handle = await open(lockPath, READ_FLAGS | (fsConstants.O_NOFOLLOW ?? 0));
-      try {
-        // A FIFO or a device is no lock file, and reading one could wait for ever.
-        if (!(await handle.stat()).isFile()) return null;
-        const { buffer, bytesRead } = await handle.read(Buffer.alloc(MAX_LOCK_BYTES), 0, MAX_LOCK_BYTES, 0);
-        return buffer.toString("utf8", 0, bytesRead);
-      } finally {
-        await handle.close();
-      }
-    } catch {
-      return null;
+      const info = await lstat(lockPath);
+      // A regular file is an older version's lock. Never read a special file.
+      if (info.isFile()) return { token: null, mtimeMs: info.mtimeMs };
+      if (!info.isDirectory()) throw new SeedVaultError("storage-unavailable");
+      const token = await directoryToken(lockPath);
+      if (token === null) return { token: null, mtimeMs: null };
+      const marker = await lstat(join(lockPath, token));
+      if (!marker.isFile()) throw new SeedVaultError("storage-unavailable");
+      return { token, mtimeMs: marker.mtimeMs };
+    } catch (error) {
+      // The lock was released or replaced while we looked at it.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return null;
+      throw new SeedVaultError("storage-unavailable");
     }
   };
 
@@ -366,8 +379,8 @@ export const createFileStore = (file: string): SeedVaultStore => {
       await renameWithRetry(
         temporary,
         path,
-        // The token is read again after the file: a lock taken over while the file was being read is seen.
-        async () => (await readLockToken()) === token && (await readVaultText()) === snapshot.text && (await readLockToken()) === token,
+        // Check the owner again after the file in case the lock was taken while reading.
+        async () => (await ownsLock(token)) && (await readVaultText()) === snapshot.text && ownsLock(token),
       );
     } catch (error) {
       await discard(holder, true).catch(() => undefined);
@@ -381,115 +394,107 @@ export const createFileStore = (file: string): SeedVaultStore => {
     await fsyncDirectory().catch(() => undefined);
   };
 
-  /** Creates the lock file exclusively with a fresh token; waits for a live holder, breaks a stale lock. */
-  const acquireLock = async (createDirectory: boolean): Promise<string> => {
-    const token = `${process.pid}:${randomBytes(16).toString("hex")}`;
-    const deadline = Date.now() + LOCK_TIMEOUT_MS;
-    if (createDirectory) await mkdir(directory, { recursive: true, mode: 0o700 }).catch(() => undefined);
-    let deniedSince: number | null = null;
-    // The holder seen at the last look at the lock, the number of looks, when to look next and until when to hurry.
-    let holder: string | null = null;
-    let looks = 0;
-    let lookAt = 0;
-    let hurryUntil = 0;
-    for (;;) {
-      // Checked on every round, whatever the round found: nothing below may loop without a limit.
-      if (Date.now() > deadline) throw new SeedVaultError("storage-unavailable");
-      try {
-        const handle = await open(lockPath, "wx", 0o600);
-        try {
-          await handle.writeFile(token, "utf8");
-        } catch {
-          // Not ours without the token (disk full): do not leave an empty lock behind.
-          await handle.close().catch(() => undefined);
-          await removeFile(lockPath).catch(() => undefined);
-          throw new SeedVaultError("storage-unavailable");
-        }
-        await handle.close();
-        return token;
-      } catch (error) {
-        if (error instanceof SeedVaultError) throw error;
-        const code = (error as NodeJS.ErrnoException).code;
-        // No directory, and this operation creates none: there is no vault here.
-        if (code === "ENOENT" && !createDirectory) throw new SeedVaultError("not-found");
-        if (code === "EEXIST") deniedSince = null;
-        // Windows reports a lock file that is just being removed as EPERM,
-        // for a moment. One that stays refused is a directory we may not
-        // write to, as a refused create is elsewhere.
-        else if (process.platform === "win32" && isSharingViolation(error)) {
-          deniedSince ??= Date.now();
-          if (Date.now() - deniedSince > LOCK_DENIED_MS) throw new SeedVaultError("storage-unavailable");
-        } else throw new SeedVaultError("storage-unavailable");
-      }
-      // Overtaken (see below): until the next look only the create is tried, with no pause.
-      if (Date.now() < hurryUntil && Date.now() < lookAt) {
-        await nextTurn();
-        continue;
-      }
-      const staleToken = await readLockToken();
-      const lockInfo = await lstat(lockPath).catch(() => null);
-      // Something else than a lock file sits there (a directory, a link): not ours to move.
-      if (lockInfo && !lockInfo.isFile()) throw new SeedVaultError("storage-unavailable");
-      const age = lockInfo ? Date.now() - lockInfo.mtimeMs : 0;
-      // Far in the future counts as stale too (a clock that was set back).
-      if (Math.abs(age) > LOCK_STALE_MS) {
-        // Moved aside and then removed: a rename frees the name at once,
-        // also where a removed file keeps its name for as long as another
-        // program has it open (Windows). Another waiter may have broken
-        // the stale lock first and taken a fresh one, and then that one is
-        // moved. It is not put back. A token appears at the lock path only
-        // when its holder creates the lock, and that holder then moves the
-        // other writers' folders aside and reads the vault; a lock that
-        // came back later would have a holder that did neither. The holder
-        // that lost its lock this way fails with "conflict".
-        const aside = `${path}.${randomBytes(6).toString("hex")}.stale`;
-        const moved = await rename(lockPath, aside).then(() => true, () => false);
-        if (moved) {
-          await removeFile(aside).catch(() => undefined);
-          continue;
-        }
-      }
-      // The same process released the lock and took it again while this
-      // writer paused: it writes in a loop, and the moment between its
-      // writes is too short to be met by a writer that pauses. For a short
-      // time this writer tries without pausing, so it gets the next turn.
-      if (staleToken !== null && holder !== null && staleToken !== holder && tokenOwner(staleToken) === tokenOwner(holder)) {
-        hurryUntil = Date.now() + LOCK_HURRY_MS;
-      }
-      if (staleToken !== null) holder = staleToken;
-      // Jitter, so waiters do not wake together.
-      const pause = Math.min(25 * 2 ** Math.min(looks, 3), 200) * (0.5 + Math.random());
-      looks += 1;
-      if (Date.now() < hurryUntil) lookAt = Date.now() + pause;
-      else await sleep(pause);
+  const reclaimLock = async () => {
+    const aside = `${path}.${randomBytes(6).toString("hex")}.stale`;
+    await rename(lockPath, aside);
+    // The path is ours now, even if another waiter replaced the stale lock
+    // before the rename. Its previous owner cannot use it from here.
+    const info = await lstat(aside).catch(() => null);
+    if (info?.isDirectory()) {
+      const token = await directoryToken(aside).catch(() => null);
+      if (token !== null) await removeFile(join(aside, token)).catch(() => undefined);
+      await rmdir(aside).catch(() => undefined);
+    } else if (info?.isFile()) {
+      await removeFile(aside).catch(() => undefined);
     }
   };
 
-  /**
-   * Removes our lock. Another program that has the lock file open (a
-   * scanner, an indexer) makes the removal fail on Windows; left there, the
-   * lock would hold up the next writer until it counts as stale. So the
-   * removal is retried for a short time, each time only while the lock is
-   * still ours.
-   */
+  /** Atomically publishes a nonempty lock directory prepared in private. */
+  const acquireLock = async (createDirectory: boolean): Promise<string> => {
+    const token = `${process.pid}-${randomBytes(16).toString("hex")}`;
+    const claim = `${path}.${randomBytes(6).toString("hex")}.claim`;
+    const marker = join(claim, token);
+    const deadline = Date.now() + LOCK_TIMEOUT_MS;
+    if (createDirectory) await mkdir(directory, { recursive: true, mode: 0o700 }).catch(() => undefined);
+    try {
+      await mkdir(claim, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && !createDirectory) throw new SeedVaultError("not-found");
+      throw new SeedVaultError("storage-unavailable");
+    }
+    let published = false;
+    try {
+      const handle = await open(marker, "wx", 0o600);
+      await handle.close();
+      let deniedSince: number | null = null;
+      let holder: string | null = null;
+      let looks = 0;
+      let lookAt = 0;
+      let hurryUntil = 0;
+      for (;;) {
+        if (Date.now() > deadline) throw new SeedVaultError("storage-unavailable");
+        const now = new Date();
+        await utimes(marker, now, now);
+        try {
+          // A directory rename cannot replace a nonempty directory.
+          await rename(claim, lockPath);
+          published = true;
+          return token;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === "EEXIST" || code === "ENOTEMPTY" || code === "ENOTDIR" || code === "EISDIR") deniedSince = null;
+          else if (process.platform === "win32" && isSharingViolation(error)) {
+            deniedSince ??= Date.now();
+          } else throw new SeedVaultError("storage-unavailable");
+        }
+        // A busy writer that overtook us gets a brief interval of active competition.
+        if (Date.now() < hurryUntil && Date.now() < lookAt) {
+          await nextTurn();
+          continue;
+        }
+        const current = await inspectLock();
+        if (current?.mtimeMs === null) {
+          // A waiter may find the empty folder before its owner removes it.
+          // A newly published lock already has its marker and survives rmdir.
+          await rmdir(lockPath).catch(() => undefined);
+        } else if (current && Math.abs(Date.now() - current.mtimeMs) > LOCK_STALE_MS) {
+          await reclaimLock().catch(() => undefined);
+        }
+        if (current && current.mtimeMs !== null) deniedSince = null;
+        if (deniedSince !== null && Date.now() - deniedSince > LOCK_DENIED_MS) throw new SeedVaultError("storage-unavailable");
+        const seen = current?.token;
+        if (seen && holder && seen !== holder && tokenOwner(seen) === tokenOwner(holder)) {
+          hurryUntil = Date.now() + LOCK_HURRY_MS;
+        }
+        if (seen) holder = seen;
+        const pause = Math.min(25 * 2 ** Math.min(looks, 3), 200) * (0.5 + Math.random());
+        looks += 1;
+        if (Date.now() < hurryUntil) lookAt = Date.now() + pause;
+        else await sleep(pause);
+      }
+    } catch {
+      throw new SeedVaultError("storage-unavailable");
+    } finally {
+      if (!published) {
+        await removeFile(marker).catch(() => undefined);
+        await rmdir(claim).catch(() => undefined);
+      }
+    }
+  };
+
+  /** Remove only this owner's marker. rmdir cannot remove a new holder's nonempty lock. */
   const releaseLock = async (token: string) => {
+    const marker = join(lockPath, token);
     const deadline = Date.now() + LOCK_DENIED_MS;
     for (let attempt = 0; ; attempt += 1) {
-      const current = await readLockToken();
-      // Another holder's lock, or no lock file at all: nothing of ours to remove.
-      if (current !== null && current !== token) return;
-      if (current === null && !(await lstat(lockPath).then(() => true, (error: unknown) => (error as NodeJS.ErrnoException).code !== "ENOENT"))) return;
       try {
-        // Unreadable just now (held open by another program): it is removed on a later round, once it reads as ours.
-        if (current === token) {
-          await removeFile(lockPath);
-          return;
-        }
+        await removeFile(marker);
+        await rmdir(lockPath).catch(() => undefined);
+        return;
       } catch (error) {
-        if (!isSharingViolation(error)) return;
+        if (Date.now() > deadline || !isSharingViolation(error)) return;
+        await sleep(Math.min(20 * (attempt + 1), 200));
       }
-      if (Date.now() > deadline) return;
-      await sleep(Math.min(20 * (attempt + 1), 200));
     }
   };
 
@@ -500,13 +505,8 @@ export const createFileStore = (file: string): SeedVaultStore => {
       const token = await acquireLock(createDirectory);
       // Keeps a live lock fresh, so it is never mistaken for a crashed one.
       const heartbeat = setInterval(() => {
-        void readLockToken().then((current) => {
-          if (current === token) {
-            const now = new Date();
-            return utimes(lockPath, now, now);
-          }
-          return undefined;
-        }).catch(() => undefined);
+        const now = new Date();
+        void utimes(join(lockPath, token), now, now).catch(() => undefined);
       }, LOCK_HEARTBEAT_MS);
       heartbeat.unref();
       try {

@@ -24,8 +24,8 @@ interface Run {
   stderr: string;
 }
 
-/** Makes the file system misbehave inside the CLI process (see test/fixtures/fs-faults.mjs). */
-const withFault = (fault: "disk-full" | "grow") => ({
+/** Injects a fault inside the CLI process (see test/fixtures/fs-faults.mjs). */
+const withFault = (fault: "disk-full" | "frozen-warn" | "grow") => ({
   env: { NETWORK_WALLET_CORE_TEST_FAULT: fault },
   nodeArgs: ["--import", pathToFileURL(join(root, "test", "fixtures", "fs-faults.mjs")).href],
 });
@@ -151,6 +151,21 @@ describe("cli", () => {
     });
     expect(tooExpensive.status).toBe(1);
     expect(tooExpensive.stderr).toMatch(/exceeds/u);
+  });
+
+  it("requires warning suppression when requested", () => {
+    const vault = newVault();
+    const wallet = fixedSeed();
+    const input = JSON.stringify({ TransactionType: "AccountSet", Fee: "12", Sequence: 1, LastLedgerSequence: 50 });
+    const result = run(["sign-tx", wallet.classicAddress, "--yes", "--require-silent-warnings"], {
+      ...withFault("frozen-warn"),
+      input,
+      vault,
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(/Cannot suppress xrpl.js warnings/u);
+    expect(result.stderr).not.toContain("Signing for");
   });
 
   it("exports a backup once, with mode 0600, and imports it into another vault", () => {

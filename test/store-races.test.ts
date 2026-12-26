@@ -1,6 +1,6 @@
 // Checks that only fire when something outside the lock interferes, and
 // checks that one store layer would otherwise hide. Only throwaway keys.
-import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import * as realFs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,10 +56,14 @@ describe("file store final check", () => {
   it("fails with conflict when its lock was taken over during the operation", async () => {
     const path = tempPath();
     const store = createFileStore(path);
-    onTemporaryFile = () => writeFileSync(`${path}.lock`, "someone-else");
+    const lock = `${path}.lock`;
+    const nextOwner = `2-${"a".repeat(32)}`;
+    onTemporaryFile = () => {
+      unlinkSync(join(lock, readdirSync(lock)[0]!));
+      writeFileSync(join(lock, nextOwner), "");
+    };
     await expect(store.add({ address: addressOf(63), container: fixtureContainer })).rejects.toMatchObject({ code: "conflict" });
-    // The other holder's lock is left alone.
-    expect(readFileSync(`${path}.lock`, "utf8")).toBe("someone-else");
+    expect(readdirSync(lock)).toEqual([nextOwner]);
   });
 });
 
