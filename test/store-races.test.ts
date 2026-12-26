@@ -18,7 +18,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     open: (async (...args: Parameters<typeof original.open>) => {
       const handle = await original.open(...args);
       const [target, flags] = args;
-      if (onTemporaryFile && flags === "wx" && String(target).endsWith(".tmp")) {
+      // A writer's temporary file is ".../<file>.<12 hex>.tmp/next".
+      if (onTemporaryFile && flags === "wx" && /\.tmp[\\/]next$/u.test(String(target))) {
         const hook = onTemporaryFile;
         onTemporaryFile = null;
         hook(String(target));

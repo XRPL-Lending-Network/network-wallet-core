@@ -1,7 +1,7 @@
 // The API as an untyped caller reaches it (plain JavaScript, parsed JSON):
 // wrong types must fail closed, and what is signed must be what was given.
 // Only throwaway keys and passwords.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -187,24 +187,49 @@ describe("stores refuse what they could not read back", () => {
     expect(existsSync(directory)).toBe(false);
   });
 
-  it("file store: sweeps only its own leftovers", async () => {
+  it("file store: removes only its own leftovers", async () => {
     const directory = tempDir();
     const path = join(directory, "vault.json");
     const old = new Date(Date.now() - 3_600_000);
-    const mine = ["vault.json.0123456789ab.tmp", "vault.json.0123456789ab.stale"];
+    // An old temporary file of a version before 1.0.2 and an old moved-aside lock.
+    const oldTemporary = "vault.json.0123456789ab.tmp";
+    const mine = [oldTemporary, "vault.json.0123456789ab.stale"];
     const theirs = ["vault.json.notes.tmp", "vault.json.2025-backup.stale", "vault.json.tmp", "vault.json.0123456789abcd.tmp"];
-    for (const name of [...mine, ...theirs]) {
+    // Windows keeps the temporary file: a removal by name could follow it over the vault.
+    if (process.platform === "win32") theirs.push(oldTemporary);
+    for (const name of new Set([...mine, ...theirs])) {
       writeFileSync(join(directory, name), "x");
       utimesSync(join(directory, name), old, old);
     }
-    // A temporary file of a writer that is still at work (fresh) is not a leftover.
-    const fresh = "vault.json.ba9876543210.tmp";
-    writeFileSync(join(directory, fresh), "x");
-    theirs.push(fresh);
+    // An old moved-aside folder of a writer, with the one file a writer keeps in it.
+    const folder = "vault.json.aaaaaaaaaaaa.stale";
+    mkdirSync(join(directory, folder));
+    writeFileSync(join(directory, folder, "next"), "x");
+    utimesSync(join(directory, folder), old, old);
+    // Such a folder with anything else in it is kept, and so is what is in it.
+    const foreign = "vault.json.dddddddddddd.stale";
+    mkdirSync(join(directory, foreign));
+    writeFileSync(join(directory, foreign, "keep.txt"), "mine");
+    utimesSync(join(directory, foreign), old, old);
+    theirs.push(foreign);
+    // Fresh ones stay: a writer of a version before 1.0.2 may still be at
+    // work on the first, and the second was moved a moment ago.
+    for (const fresh of ["vault.json.ba9876543210.tmp", "vault.json.ba9876543210.stale"]) {
+      writeFileSync(join(directory, fresh), "x");
+      theirs.push(fresh);
+    }
+    // Something that is neither a file nor a folder stays, whatever its age.
+    if (process.platform !== "win32") {
+      for (const name of ["vault.json.bbbbbbbbbbbb.stale", "vault.json.cccccccccccc.tmp"]) {
+        symlinkSync(join(directory, "elsewhere"), join(directory, name));
+        lutimesSync(join(directory, name), old, old);
+        theirs.push(name);
+      }
+    }
     const address = key().classicAddress;
     await createFileStore(path).add({ address, container: await containerFor(address) });
-    await vi.waitFor(() => expect(mine.some((name) => existsSync(join(directory, name)))).toBe(false), { timeout: 5_000 });
     expect(readdirSync(directory).sort()).toEqual(["vault.json", ...theirs].sort());
+    expect(readdirSync(join(directory, foreign))).toEqual(["keep.txt"]);
   });
 
   it("file store: a lock dated in the future does not block forever", async () => {

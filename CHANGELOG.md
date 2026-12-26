@@ -4,6 +4,67 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.2] - 2026-12-26
+
+Fixes from an external review of 1.0.1. Formats are unchanged.
+
+### Fixed
+
+- File store: a writer checked its lock and then renamed its temporary file
+  over the vault, in two steps. A writer that stalled between them for
+  longer than 15 seconds could lose its lock, and then replaced the file of
+  the writer that had taken over, so a record reported as stored was lost.
+  A writer now keeps its temporary file in a folder of its own
+  (`<file>.<12 hex>.tmp/`), and a writer that gets the lock renames every
+  such folder and removes the file in it before it reads the vault. The
+  late writer has nothing left to rename and fails with `conflict`. A
+  write fails with `storage-unavailable` when the directory cannot be
+  listed, such a folder cannot be moved or, off Windows, the file in it
+  cannot be removed. Every program that writes a vault has to use 1.0.2
+  for this: a writer of an earlier version is not held back.
+- File store, Windows: a temporary file older than a minute was taken for
+  a leftover and removed. Windows removes what the name pointed to when
+  the call began, so if the writer of that file was alive after all and
+  renamed it over the vault at that moment, the vault itself was deleted.
+  No file that a writer may still rename is removed under its name any
+  more.
+- File store: a waiter that moved a live lock aside by mistake put it back,
+  however long ago it had moved it, so a lock could return after another
+  writer had taken over. A lock that was moved is no longer put back; its
+  holder fails with `conflict`.
+- File store and CLI: the size of a file was checked before it was read,
+  and the read had no limit of its own. A file that grew after the check,
+  or one that reports no size, was read whole. Reading stops one byte past
+  the limit: 4 MiB for the vault file, 1 MiB for an input file of the CLI.
+- File store: a FIFO in place of the lock file made every write wait
+  without limit. It is refused at once, like a directory there.
+- CLI: a FIFO given as an input file made `sign-tx`, `verify-message` and
+  `import-backup` wait for a writer. It is refused without waiting.
+- CLI: `export-backup` wrote straight into the output file. A write that
+  failed half way left an incomplete file under that name, and the next
+  export to the same name was refused. The backup is written to a
+  temporary file, flushed to disk and only then given its name; a failed
+  export leaves nothing behind.
+
+### Changed
+
+- File store: the temporary file of a write is `<file>.<12 hex>.tmp/next`.
+  It was the file `<file>.<12 hex>.tmp`. A leftover folder is removed by
+  the next write whatever its age. A temporary file left by an earlier
+  version is removed once it is older than a minute, as before, except on
+  Windows, where it is left for the user to remove.
+- File store: a folder made under another spelling of the vault's name
+  (letter case, Unicode composition) counts as the vault's own, since a
+  file system may open one file under both (letter case on Windows and
+  macOS, composition on macOS). Two vaults whose names differ only in
+  that should not share a directory.
+- File store: a vault whose file name is longer than 236 bytes is not
+  written (it was 238), and the write is refused before anything is
+  created.
+- The threat model names the case in which warnings of xrpl.js are printed
+  (a console that cannot be changed), which the README already described,
+  and lists what the lock of the file store relies on.
+
 ## [1.0.1] - 2026-12-24
 
 Fixes from a second independent review of 1.0.0. Formats are unchanged.

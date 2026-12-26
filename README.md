@@ -290,8 +290,11 @@ Run `npx network-wallet-core --help` for all commands.
   the vault is opened or any input is read. An empty `--vault` or an empty
   `NETWORK_WALLET_CORE` is refused, so an unset variable in a script never
   selects another vault. A transaction or message file that names a key
-  twice is refused. When the reader of the output goes away (`list | head`),
-  the CLI stops without a message, with exit status 141.
+  twice is refused. An input file (`sign-tx`, `verify-message`,
+  `import-backup`) must be a regular file of at most 1 MiB; reading stops
+  at that limit whatever size the file reports, and a FIFO or a device is
+  refused without waiting for it. When the reader of the output goes away
+  (`list | head`), the CLI stops without a message, with exit status 141.
 - For automation set `NETWORK_WALLET_CORE_PASSWORD` (and
   `NETWORK_WALLET_CORE_NEW_PASSWORD` for `change-password`) and pipe the secret
   into `import`. A mnemonic's BIP-39 passphrase is read from
@@ -309,7 +312,11 @@ Run `npx network-wallet-core --help` for all commands.
   1 XRP fee limit.
 - `reveal` and `remove` need `--yes`; `remove` asks no password (anyone who
   can run it can delete the file as well). `export-backup` never replaces an
-  existing file.
+  existing file. The backup is written to `<out>.<12 hex>.tmp`, flushed to
+  disk and only then given its name, so a failed export leaves nothing at
+  `--out`; a crash at that moment can leave the temporary file behind. On a
+  file system without hard links (FAT, exFAT) the file is created under its
+  own name and removed again if it cannot be completed.
 - `verify-message` prints the address the signature was checked against
   (`--address`, otherwise the one the file names) and the message.
 - Error messages are fixed texts: they do not repeat file contents, paths or
@@ -376,11 +383,21 @@ write that would take the file past the limit fails with
   with the old password.
 - File store: writers hold a lock file (with a random token), refresh it
   while they work, and break only a lock untouched for 15 seconds (or dated
-  that far in the future). Before replacing the file a writer checks that the
-  lock and the file are still what it saw, and fails with `conflict`
-  otherwise, so a broken lock does not make it overwrite another writer's
-  records (the threat model names the remaining window); retry on
-  `conflict`. A writer that cannot get the lock within 20 seconds fails with
+  that far in the future); a lock that was moved is never put back. A
+  writer keeps its temporary file in a folder of its own,
+  `<file>.<12 hex>.tmp/`. A writer that gets the lock first renames every
+  such folder it finds, removes the file in it and then reads the vault.
+  Before replacing the file a writer checks that the lock and the file are
+  still what it saw, and fails with `conflict` otherwise. A writer that
+  stalls after that check until its lock is broken finds its folder moved
+  and its file gone, has nothing left to rename and fails with `conflict`
+  as well, so a broken lock does not make it overwrite another writer's
+  records; retry on `conflict`. This holds between programs that use 1.0.2
+  or later: a writer of an earlier version keeps no such folder and is not
+  held back. A write fails with `storage-unavailable` when the directory
+  cannot be listed, such a folder cannot be moved or, off Windows, the
+  file in it cannot be removed. On Windows a folder cannot be moved for as
+  long as a stalled writer has its temporary file open. A writer that cannot get the lock within 20 seconds fails with
   `storage-unavailable`. The lock has no queue: a waiting writer that sees
   one process take the lock again and again tries without pausing for a
   second and so gets its turn, but under heavy contention a single write
@@ -389,15 +406,30 @@ write that would take the file past the limit fails with
   write reads, checks and rewrites the whole file, so the cost of one write
   grows with the number of records (about 30 ms at 1,000 and 85 ms at
   5,000 on a laptop SSD) and loading thousands of records one at a time is
-  slow. Something that is not a regular file at
-  `<file>.lock` is refused. Reads take no lock and create nothing. An
+  slow. A write also lists the directory of the vault, which costs about
+  8 ms more with 20,000 other files in it; a vault is best kept in a folder
+  of its own. Something that is not a regular file at
+  `<file>.lock` (a directory, a FIFO) is refused at once. Reads take no lock and create nothing. An
   operation that cannot add a record (`remove`, a password change) creates
   no folders. On Windows
   a file cannot be replaced while it is open, so readers wait briefly while
   a live writer holds the lock and writers retry the swap for up to 5
   seconds; processes that poll the vault in a tight loop still slow writers
-  down. Leftover `<file>.<12 hex>.tmp` and `.stale` files older than a minute are
-  removed after a write. File mode 0600 applies on POSIX, and 0700 to a
+  down. A leftover `<file>.<12 hex>.tmp` folder is moved and removed by the
+  next write. What stays behind under `<file>.<12 hex>.stale` is removed
+  once it is older than a minute, and so is a temporary file left by a
+  version before 1.0.2, except on Windows, where such a file has to be
+  removed by hand. Keep nothing of your own under such names. The name of the vault
+  is compared without regard to letter case and Unicode composition there,
+  so two vaults whose names differ only in those should not share a
+  folder: a writer of one would get `conflict` from a writer of the other.
+  A vault whose file name is longer than 236 bytes can be read and not
+  written. Keep the vault in a directory that only its owner can write to:
+  another user who can create or swap entries there can stop every write,
+  and can make the store remove a file named `next` in another directory.
+  The lock relies on renames and removals that are atomic and a directory
+  listing that is current, as on a local disk; a network share may not
+  give that. File mode 0600 applies on POSIX, and 0700 to a
   directory the store creates itself; on Windows the file inherits the
   folder's access rules.
 - IndexedDB store: it uses the same database name as the web app, so on the

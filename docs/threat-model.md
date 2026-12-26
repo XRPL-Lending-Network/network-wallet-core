@@ -34,11 +34,13 @@ What this library protects, against whom, and what it does not try to do.
 | Tampered or malformed stored data | Strict parsing before decryption: exact key set for containers, fixed algorithm names, iteration range 600,000..10,000,000, string lengths checked before decoding, canonical base64, exact salt and IV sizes, bounded ciphertext, backup (16 KiB) and vault file (4 MiB, on read and on write) sizes, classic-address format for record keys, exact top-level keys of the vault file. AES-GCM authenticates the rest. A symlink or a non-regular file at the vault path is refused. Stores refuse to write a record they would refuse to read. |
 | A wrong password vs. tampering can be told apart | Both fail with the same `decrypt-failed`. |
 | A secret is saved that can never be read back | `save` encodes the secret, decodes it with the same decoder an unlock uses and derives the address from that, before anything is stored; only known fields are encrypted. |
-| Secrets leak through errors or logs | Vault and store errors carry fixed per-code messages and no `cause`; signing errors are fixed texts that name a rule or field, never a value (the encoder's own messages are not passed on); the CLI's messages are fixed texts, and everything it prints (messages, the transaction summary, JSON results) has characters outside printable ASCII escaped; the library logs nothing (warnings of xrpl.js, which quote the input, are switched off while it is called) and opens no network connection. |
+| Secrets leak through errors or logs | Vault and store errors carry fixed per-code messages and no `cause`; signing errors are fixed texts that name a rule or field, never a value (the encoder's own messages are not passed on); the CLI's messages are fixed texts, and everything it prints (messages, the transaction summary, JSON results) has characters outside printable ASCII escaped; the library logs nothing and opens no network connection. Warnings of xrpl.js, which quote the input for some transactions, are switched off while it is called; where `console.warn` cannot be replaced they are printed (see "Out of scope"). |
 | A malicious backup imports a key for another address | A backup is imported only after it decrypts with the given password and the secret derives the backup's address. |
 | A lost update overwrites a newer record | Password change uses compare-and-swap (`conflict` on a stale record) and verifies the new container opens before it replaces the old one. |
 | A partial write corrupts the vault file | Write to a temporary file (mode 0600), fsync, rename, then fsync the directory (POSIX). Windows sharing violations during the rename are retried. |
-| Two processes overwrite each other's changes | Every write holds an exclusively created lock file with a random token, refreshed while held; only a lock untouched for 15 s is broken, by moving it aside (a live lock moved by mistake is put back). Before replacing the file a writer checks that its token is still in the lock and the file is byte-for-byte what it loaded; otherwise it fails with `conflict` and writes nothing. The same check runs before every retry of the swap. Reads take no lock: the file is replaced atomically (on Windows readers yield briefly to a writer, because an open file cannot be replaced). |
+| A failed export leaves an incomplete backup file | The CLI writes the backup to a temporary file next to the output path (mode 0600), flushes it and then gives it the name with a hard link, which never replaces a file and never follows a symlink. A write that fails leaves nothing under the name. Where hard links do not exist (FAT, exFAT) the file is created under its name, exclusively, and removed again if it cannot be completed. |
+| A file is larger than it reports, or never ends | The vault file and the CLI's input files are read through a limit (4 MiB and 1 MiB) that is applied to the reading itself, so a file that grows after its size was checked, or reports no size, is refused once the limit is passed. They and the lock file are opened without waiting, and the type is checked on the open handle: a FIFO or a device in their place is refused. |
+| Two processes overwrite each other's changes | Every write holds an exclusively created lock file with a random token, refreshed while held; only a lock untouched for 15 s is broken, and a lock that was moved is never put back. Before replacing the file a writer checks that its token is still in the lock and the file is byte-for-byte what it loaded; otherwise it fails with `conflict` and writes nothing. The same check runs before every retry of the swap. The check and the rename are two steps, so each writer keeps its temporary file in a folder of its own, and a writer that takes the lock renames every such folder and removes the file in it before it reads the vault. A writer that stalled after its check until its lock was broken then has nothing to rename and fails with `conflict`; if its rename came first, its change is read. On Windows the folder rename stops it: the path is gone, and Windows refuses to rename a folder while a file in it is open, which covers a rename that is under way. Elsewhere a rename that is under way goes on inside the moved folder, and the removal of the file settles it. The file is not removed under its old name, because on Windows a removal by name follows a file that is renamed over the vault in between. A write is refused when the directory cannot be listed, such a folder cannot be moved or (off Windows) its file cannot be removed. Reads take no lock: the file is replaced atomically (on Windows readers yield briefly to a writer, because an open file cannot be replaced). |
 | A "sign this text" request is replayed as a transaction signature | Every ledger signing payload in xrpld (transactions `STX\0`, multi-signatures `SMT\0`, payment channel claims `CLM\0`, batches `BCH\0`, sponsor and counterparty signatures, validations, proposals, manifests) starts with three ASCII letters and a NUL. `signMessage` signs only a non-empty string without NUL and without lone UTF-16 surrogates (arrays and other objects are refused, not coerced), and nothing else verifies. |
 | A message result claims another signer | `verifyMessage` requires the key to control `address`, or without one the result's `signerAddress`; with neither it is false. Only canonical key and signature encodings are accepted. |
 | A transaction for another account is signed | `signTransaction` refuses a transaction whose `Account` is not the signer's classic address or its untagged X-address, and one that already has `TxnSignature` or `Signers`; `SigningPubKey` is always the signer's. A wallet whose key is not the master key of its own address is refused. |
@@ -79,11 +81,38 @@ What this library protects, against whom, and what it does not try to do.
 - Deleting records: `remove` needs no password, like deleting the file.
 - Availability of the file store under faults: one unacceptable record makes
   the whole file unreadable until it is repaired by hand, a writer that
-  cannot get the lock in 20 s fails, and a writer whose lock was broken
-  fails with `conflict`.
-- A process paused between its final check and the rename of the vault file
-  (a window of a few system calls, re-checked before every retry on
-  Windows) while another process breaks its lock.
+  cannot get the lock in 20 s fails, a writer whose lock was broken fails
+  with `conflict`, and no write goes through while the folder of another
+  writer cannot be moved (on Windows, while a stalled writer has its
+  temporary file open). The lock is refreshed through the thread pool of
+  Node.js: a process that keeps the pool busy for longer than 15 s (many
+  key derivations at once) can lose its lock, and its write then ends with
+  `conflict`.
+- Programs that write the same vault with a version before 1.0.2. Such a
+  writer keeps no folder of its own, so one that stalls for more than 15 s
+  between its last check and its rename can still replace a newer file,
+  and on Windows such versions can delete the vault when they remove a
+  temporary file older than a minute (see the changelog for 1.0.2).
+- File systems on which a rename or a removal is not atomic, a directory
+  listing is not current for every client, or (Windows) a folder can be
+  renamed while a file in it is open in another process, as some network
+  shares allow: the lock of the file store relies on all of these.
+- Another user who can create, rename or replace entries in the directory
+  of the vault. That user can remove or replace the vault itself. The same
+  access lets them stop every write (a folder or a lock file the store
+  cannot move) and, by putting a symlink in the place of a leftover
+  folder, make the store remove a file named `next` in another directory.
+  Keep the vault in a directory that only its owner can write to.
+- One vault opened under two names that the file system takes for the same
+  file but that differ in more than letter case and Unicode composition (a
+  Windows short name, a trailing dot, a hard link): each name gets its own
+  lock file.
+- A runtime in which `console.warn` cannot be replaced (a frozen console,
+  as in hardened JavaScript environments): xrpl.js prints its warnings
+  there. They are about the transaction that is being signed (in the
+  pinned xrpl.js 4.6.0, remarks on the `MPTokenMetadata` of an
+  `MPTokenIssuanceCreate` or `VaultCreate`), never about a key or a
+  password. The library itself logs nothing there either.
 - Write throughput on Windows while other processes read the vault in a
   tight loop.
 - File permissions on Windows: modes 0600/0700 apply on POSIX only.

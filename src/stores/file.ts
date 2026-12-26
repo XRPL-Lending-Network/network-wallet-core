@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { chmod, link, lstat, mkdir, open, readdir, rename, rm, utimes } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, rename, rmdir, unlink, utimes } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { SEED_VAULT_FILE_FORMAT, SEED_VAULT_FILE_VERSION, isClassicAddress } from "../constants.js";
 import { isSameSeedVaultContainer, parseSeedVaultContainer, type SeedVaultContainer } from "../container.js";
 import { SeedVaultError } from "../errors.js";
 import { parseJsonStrict } from "../json.js";
+import { READ_FLAGS, readAtMost, syncDirectory } from "../node-files.js";
 import type { SeedVaultRecord, SeedVaultStore } from "../store.js";
 
 interface VaultFile {
@@ -30,6 +31,23 @@ const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 /** The process part of a lock token. */
 const tokenOwner = (token: string) => token.slice(0, token.indexOf(":") + 1);
 const LEFTOVER_AGE_MS = 60_000;
+/** The name of a writer's temporary file inside the folder it makes for it. */
+const HOLDER_FILE = "next";
+/**
+ * The longest file name a vault can have and still be written: the store
+ * adds up to 19 characters to it (".<12 hex>.stale"), and a file name has
+ * at most 255. Windows reports a longer name as a missing file, which the
+ * store would take for a folder that is already gone.
+ */
+const MAX_VAULT_NAME_BYTES = 255 - 19;
+/** Removes a file. A missing one is fine; a directory is never removed. */
+const removeFile = async (file: string) => {
+  try {
+    await unlink(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+};
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** A record is about 1 KiB at most in normal use; a larger file is not a vault file. */
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
@@ -39,6 +57,16 @@ const READ_RETRIES = 5;
 /** Windows: how long a reader stays out of a writer's way (see readVaultText). */
 const READER_YIELD_MS = 15;
 const READER_YIELD_ROUNDS = 8;
+/**
+ * Whether a file system that ignores letter case and Unicode composition
+ * takes two names for one. Both cases are compared: lower case writes a
+ * capital sigma at the end of a word with another letter than elsewhere.
+ */
+const sameName = (left: string, right: string) => {
+  const first = left.normalize("NFC");
+  const second = right.normalize("NFC");
+  return first.toLowerCase() === second.toLowerCase() || first.toUpperCase() === second.toUpperCase();
+};
 const isSharingViolation = (error: unknown) => {
   const code = (error as NodeJS.ErrnoException).code;
   return code === "EPERM" || code === "EACCES" || code === "EBUSY";
@@ -88,18 +116,22 @@ const serializeFile = (records: Map<string, SeedVaultContainer>): string => {
 /**
  * Node store: one JSON file with the encrypted containers only.
  *
- * - Every change is written to a temporary file (mode 0600), fsynced and
- *   renamed over the old one (then the directory is fsynced on POSIX), so a
- *   crash leaves the old file or the new one.
+ * - Every change is written to a temporary file (mode 0600) in a folder of
+ *   the writer's own (`<path>.<12 hex>.tmp/`), fsynced and renamed over the
+ *   old file (then the directory is fsynced on POSIX), so a crash leaves
+ *   the old file or the new one.
  * - Every write holds a lock file (`<path>.lock`, created exclusively,
  *   holding a random token). The holder refreshes its mtime while it works;
  *   only a lock left untouched for LOCK_STALE_MS (a crashed holder) is
- *   broken, and only by moving it aside first; a waiter that finds it moved
- *   a live lock instead puts it back.
+ *   broken. A lock is never put back once it was moved.
+ * - A writer that got the lock moves the folder of every other writer
+ *   aside and only then reads the vault (see evictLeftovers).
  * - Before replacing the file, a writer checks that the lock still holds
  *   its token and that the file is byte-for-byte what it loaded. If another
  *   writer got in (a broken lock, a paused process), the change fails with
- *   "conflict" instead of overwriting the other writer's records.
+ *   "conflict" instead of overwriting the other writer's records. A writer
+ *   that stalls after this check and loses its lock finds its folder moved,
+ *   has nothing left to rename, and fails the same way.
  * - A symlink or a non-regular file at `path` is refused.
  * - Reads take no lock (the rename is atomic) and create nothing.
  * - The file is read and checked as a whole: one unacceptable record makes
@@ -131,14 +163,15 @@ export const createFileStore = (file: string): SeedVaultStore => {
         // fstat on the open handle close the gap between check and read.
         const link = await lstat(path);
         if (link.isSymbolicLink() || !link.isFile()) throw new SeedVaultError("storage-unavailable");
-        const handle = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+        const handle = await open(path, READ_FLAGS | (fsConstants.O_NOFOLLOW ?? 0));
         try {
           const info = await handle.stat();
           if (!info.isFile()) throw new SeedVaultError("storage-unavailable");
           if (info.size > MAX_FILE_BYTES) throw new SeedVaultError("invalid-container");
-          const text = await handle.readFile("utf8");
-          if (text.length > MAX_FILE_BYTES) throw new SeedVaultError("invalid-container");
-          return text;
+          // The read enforces the limit too: the file may have grown since the check.
+          const bytes = await readAtMost(handle, MAX_FILE_BYTES, info.size);
+          if (bytes === null) throw new SeedVaultError("invalid-container");
+          return bytes.toString("utf8");
         } finally {
           await handle.close();
         }
@@ -165,11 +198,13 @@ export const createFileStore = (file: string): SeedVaultStore => {
     return { records: text === null ? new Map() : parseFile(text), text };
   };
 
-  /** The first bytes of a lock-like file as text; null when it cannot be read. */
-  const readToken = async (file: string): Promise<string | null> => {
+  /** The token in the lock file; null when there is no lock file or it cannot be read. */
+  const readLockToken = async (): Promise<string | null> => {
     try {
-      const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      const handle = await open(lockPath, READ_FLAGS | (fsConstants.O_NOFOLLOW ?? 0));
       try {
+        // A FIFO or a device is no lock file, and reading one could wait for ever.
+        if (!(await handle.stat()).isFile()) return null;
         const { buffer, bytesRead } = await handle.read(Buffer.alloc(MAX_LOCK_BYTES), 0, MAX_LOCK_BYTES, 0);
         return buffer.toString("utf8", 0, bytesRead);
       } finally {
@@ -179,13 +214,14 @@ export const createFileStore = (file: string): SeedVaultStore => {
       return null;
     }
   };
-  const readLockToken = () => readToken(lockPath);
 
   /**
    * Windows: antivirus, indexers, sync clients and readers briefly hold
    * files open; the rename then fails with EPERM/EACCES/EBUSY and is
    * retried. `stillValid` runs before every attempt, so a writer that lost
-   * its lock while waiting stops instead of overwriting the new holder.
+   * its lock while waiting stops instead of overwriting the new holder. The
+   * check and the rename are two steps; what covers a writer that stalls
+   * between them is evictLeftovers.
    */
   const renameWithRetry = async (from: string, to: string, stillValid: () => Promise<boolean>) => {
     const deadline = Date.now() + SWAP_TIMEOUT_MS;
@@ -201,33 +237,106 @@ export const createFileStore = (file: string): SeedVaultStore => {
     }
   };
 
-  const fsyncDirectory = async () => {
-    if (process.platform === "win32") return;
-    const handle = await open(directory, "r");
+  const fsyncDirectory = () => syncDirectory(directory);
+
+  /**
+   * Run by a writer right after it took the lock, before it reads the
+   * vault: moves the folder of every other writer aside.
+   *
+   * A writer checks its lock and then renames its temporary file over the
+   * vault, in two steps. One that stalls between them until its lock is
+   * broken would replace the file of the writer that took over. Its
+   * temporary file therefore sits in a folder of its own, and the writer
+   * that takes over renames that folder: the path the late writer is about
+   * to rename no longer exists, so it fails, with `conflict`. If its rename
+   * came first, the vault read below already holds its change.
+   *
+   * The folder is renamed first; the file is not removed under its old
+   * name. On Windows a removal opens the file and then deletes what it has
+   * open, so a file that is renamed over the vault in between takes the
+   * vault with it. A folder cannot be confused with the vault this way,
+   * and Windows refuses to rename a folder while a file in it is open,
+   * which covers a writer that is inside its own rename at that moment.
+   *
+   * Elsewhere a rename that was already under way when the folder moved
+   * goes on inside the moved folder. There the file is then removed from
+   * it, which settles the matter: the file is gone because that rename
+   * landed, and the vault read below holds its change, or the rename
+   * finds no file.
+   *
+   * A write is refused when the directory cannot be listed, such a folder
+   * cannot be moved or (off Windows) the file in it cannot be removed,
+   * because nothing would then hold its writer back. Only names of the form "<file>.<12 hex>.tmp" and ".stale" are
+   * touched. The name of the vault is compared without regard to letter
+   * case and Unicode composition: where the file system ignores them
+   * (Windows, macOS), another process may have opened this vault under
+   * another spelling, and its folders carry that spelling.
+   */
+  const evictLeftovers = async () => {
+    const own = basename(path);
+    let names: string[];
     try {
-      await handle.sync();
-    } finally {
-      await handle.close();
+      names = await readdir(directory);
+    } catch {
+      throw new SeedVaultError("storage-unavailable");
+    }
+    for (const name of names) {
+      const [, vaultName, kind] = /^(.+)\.[0-9a-f]{12}\.(tmp|stale)$/su.exec(name) ?? [];
+      if (vaultName === undefined || !sameName(vaultName, own)) continue;
+      const full = join(directory, name);
+      let info;
+      try {
+        info = await lstat(full);
+      } catch (error) {
+        // Gone since the listing: its writer finished.
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw new SeedVaultError("storage-unavailable");
+      }
+      // The store makes regular files and folders only; a link or anything else under such a name is not its own.
+      if (!info.isFile() && !info.isDirectory()) continue;
+      if (kind === "tmp" && info.isDirectory()) await moveAside(full);
+      // The temporary file of a version before 1.0.2. Its writer, if it is
+      // still alive, renames it over the vault, and on Windows a removal by
+      // name would follow it there. Windows keeps it.
+      else if (kind === "tmp" && process.platform === "win32") continue;
+      // The rest is left over: a folder or a lock that was moved aside, such
+      // a temporary file elsewhere. Removed once it is old.
+      else if (Date.now() - info.mtimeMs > LEFTOVER_AGE_MS) await discard(full, info.isDirectory()).catch(() => undefined);
     }
   };
 
-  /**
-   * Removes temporary and moved-aside lock files that a crashed writer left
-   * behind. Only this store's own names ("<file>.<12 hex>.tmp|stale"): any
-   * other file next to the vault is the user's.
-   */
-  const sweepLeftovers = async () => {
-    const prefix = `${basename(path)}.`;
-    const names = await readdir(directory).catch(() => [] as string[]);
-    await Promise.all(
-      names
-        .filter((name) => name.startsWith(prefix) && /^[0-9a-f]{12}\.(?:tmp|stale)$/u.test(name.slice(prefix.length)))
-        .map(async (name) => {
-          const full = join(directory, name);
-          const info = await lstat(full).catch(() => null);
-          if (info?.isFile() && Date.now() - info.mtimeMs > LEFTOVER_AGE_MS) await rm(full, { force: true }).catch(() => undefined);
-        }),
-    );
+  /** Removes a moved-aside folder with the one file a writer keeps in it, or a single file. Anything else in a folder keeps it. */
+  const discard = async (leftover: string, isFolder: boolean) => {
+    if (!isFolder) return removeFile(leftover);
+    await removeFile(join(leftover, HOLDER_FILE));
+    await rmdir(leftover);
+  };
+
+  /** Renames the folder of another writer, so that the path of its temporary file is gone, then removes the file and the folder. */
+  const moveAside = async (holder: string) => {
+    const aside = `${path}.${randomBytes(6).toString("hex")}.stale`;
+    const deadline = Date.now() + LOCK_DENIED_MS;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await rename(holder, aside);
+        break;
+      } catch (error) {
+        // Its writer removed it: that writer is done.
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        // Windows: refused while a file in the folder is open (its writer is at work, a scanner reads it).
+        if (process.platform !== "win32" || Date.now() > deadline || !isSharingViolation(error)) throw new SeedVaultError("storage-unavailable");
+        await sleep(Math.min(20 * (attempt + 1), 200));
+      }
+    }
+    try {
+      await removeFile(join(aside, HOLDER_FILE));
+    } catch {
+      // Off Windows only this removal stops a rename that was under way (see
+      // evictLeftovers). On Windows the folder rename did, and a scanner
+      // may hold the moved file for a moment.
+      if (process.platform !== "win32") throw new SeedVaultError("storage-unavailable");
+    }
+    await rmdir(aside).catch(() => undefined);
   };
 
   const save = async (snapshot: Snapshot, records: Map<string, SeedVaultContainer>, token: string) => {
@@ -237,9 +346,14 @@ export const createFileStore = (file: string): SeedVaultStore => {
     // before it can lock up the vault.
     parseFile(text);
     if (Buffer.byteLength(text, "utf8") > MAX_FILE_BYTES) throw new SeedVaultError("storage-unavailable");
-    const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+    // A folder of this writer's own: see evictLeftovers.
+    const holder = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+    const temporary = join(holder, HOLDER_FILE);
+    let made = false;
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
+      await mkdir(holder, { mode: 0o700 });
+      made = true;
       const handle = await open(temporary, "wx", 0o600);
       try {
         await handle.writeFile(text, "utf8");
@@ -256,13 +370,15 @@ export const createFileStore = (file: string): SeedVaultStore => {
         async () => (await readLockToken()) === token && (await readVaultText()) === snapshot.text && (await readLockToken()) === token,
       );
     } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw new SeedVaultError(error instanceof SeedVaultError ? error.code : "storage-unavailable");
+      await discard(holder, true).catch(() => undefined);
+      if (error instanceof SeedVaultError) throw new SeedVaultError(error.code);
+      // The folder was made above and is gone: a writer that took the lock over has moved it.
+      throw new SeedVaultError(made && (error as NodeJS.ErrnoException).code === "ENOENT" ? "conflict" : "storage-unavailable");
     }
     // The change is in place: a failure from here on must not report it as lost.
     await chmod(path, 0o600).catch(() => undefined);
+    await rmdir(holder).catch(() => undefined);
     await fsyncDirectory().catch(() => undefined);
-    void sweepLeftovers();
   };
 
   /** Creates the lock file exclusively with a fresh token; waits for a live holder, breaks a stale lock. */
@@ -286,7 +402,7 @@ export const createFileStore = (file: string): SeedVaultStore => {
         } catch {
           // Not ours without the token (disk full): do not leave an empty lock behind.
           await handle.close().catch(() => undefined);
-          await rm(lockPath, { force: true }).catch(() => undefined);
+          await removeFile(lockPath).catch(() => undefined);
           throw new SeedVaultError("storage-unavailable");
         }
         await handle.close();
@@ -317,16 +433,19 @@ export const createFileStore = (file: string): SeedVaultStore => {
       const age = lockInfo ? Date.now() - lockInfo.mtimeMs : 0;
       // Far in the future counts as stale too (a clock that was set back).
       if (Math.abs(age) > LOCK_STALE_MS) {
-        // Move it aside rather than delete it: if it was a live holder after
-        // all, its own pre-write check sees the token gone and it aborts.
+        // Moved aside and then removed: a rename frees the name at once,
+        // also where a removed file keeps its name for as long as another
+        // program has it open (Windows). Another waiter may have broken
+        // the stale lock first and taken a fresh one, and then that one is
+        // moved. It is not put back. A token appears at the lock path only
+        // when its holder creates the lock, and that holder then moves the
+        // other writers' folders aside and reads the vault; a lock that
+        // came back later would have a holder that did neither. The holder
+        // that lost its lock this way fails with "conflict".
         const aside = `${path}.${randomBytes(6).toString("hex")}.stale`;
         const moved = await rename(lockPath, aside).then(() => true, () => false);
         if (moved) {
-          // Another waiter may have broken the stale lock first and taken a
-          // fresh one, which is what we then moved: put that one back.
-          const movedToken = await readToken(aside);
-          if (movedToken !== staleToken) await link(aside, lockPath).catch(() => undefined);
-          await rm(aside, { force: true }).catch(() => undefined);
+          await removeFile(aside).catch(() => undefined);
           continue;
         }
       }
@@ -363,7 +482,7 @@ export const createFileStore = (file: string): SeedVaultStore => {
       try {
         // Unreadable just now (held open by another program): it is removed on a later round, once it reads as ours.
         if (current === token) {
-          await rm(lockPath, { force: true });
+          await removeFile(lockPath);
           return;
         }
       } catch (error) {
@@ -377,6 +496,7 @@ export const createFileStore = (file: string): SeedVaultStore => {
   /** Runs one operation at a time, in this process and across processes. */
   const exclusive = <T>(body: (token: string) => Promise<T>, createDirectory = true): Promise<T> => {
     const locked = async () => {
+      if (Buffer.byteLength(basename(path), "utf8") > MAX_VAULT_NAME_BYTES) throw new SeedVaultError("storage-unavailable");
       const token = await acquireLock(createDirectory);
       // Keeps a live lock fresh, so it is never mistaken for a crashed one.
       const heartbeat = setInterval(() => {
@@ -390,6 +510,7 @@ export const createFileStore = (file: string): SeedVaultStore => {
       }, LOCK_HEARTBEAT_MS);
       heartbeat.unref();
       try {
+        await evictLeftovers();
         return await body(token);
       } finally {
         clearInterval(heartbeat);

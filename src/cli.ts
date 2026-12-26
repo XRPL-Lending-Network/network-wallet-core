@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { openSync } from "node:fs";
-import { open, writeFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import tty from "node:tty";
@@ -11,6 +11,7 @@ import xrpl from "xrpl";
 import { SEED_VAULT_PASSWORD_MINIMUM_LENGTH, XRPL_CLASSIC_ADDRESS } from "./constants.js";
 import { isSeedVaultError } from "./errors.js";
 import { parseJsonStrict } from "./json.js";
+import { READ_FLAGS, readAtMost, writeNewFile } from "./node-files.js";
 import {
   createLocalWalletSecret,
   forgetLocalWalletSecret,
@@ -98,14 +99,18 @@ const readStdin = async (): Promise<string> => {
 const readTextFile = async (path: string, what: string): Promise<string> => {
   let handle;
   try {
-    handle = await open(path, "r");
+    // A FIFO in place of the file must not make the open wait: the type is checked on the handle.
+    handle = await open(path, READ_FLAGS);
   } catch {
     throw new CliError(`${what}: the file cannot be opened.`);
   }
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.size > MAX_INPUT_BYTES) throw new CliError(`${what}: the file is not a regular file of a sane size.`);
-    return await handle.readFile("utf8");
+    // The read enforces the limit too: the file may grow, or report a size it does not have.
+    const bytes = await readAtMost(handle, MAX_INPUT_BYTES, info.size);
+    if (bytes === null) throw new CliError(`${what}: the file is not a regular file of a sane size.`);
+    return bytes.toString("utf8");
   } catch (error) {
     if (error instanceof CliError) throw error;
     throw new CliError(`${what}: the file cannot be read.`);
@@ -544,9 +549,10 @@ const main = async () => {
     case "export-backup": {
       const address = needAddress();
       const out = values.out ?? seedVaultBackupFileName(address);
-      // Never replaces an existing file (wx does not follow a planted symlink either).
+      // Never replaces an existing file and never follows a planted symlink;
+      // the file appears under its name only when it is complete.
       try {
-        await writeFile(out, `${await vault.exportBackup(address)}\n`, { flag: "wx", mode: 0o600 });
+        await writeNewFile(out, `${await vault.exportBackup(address)}\n`);
       } catch (error) {
         if (isSeedVaultError(error)) throw error;
         if ((error as NodeJS.ErrnoException).code === "EEXIST") fail("export-backup: the output file exists; choose another --out.");

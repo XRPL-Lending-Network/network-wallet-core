@@ -2,11 +2,11 @@
 // pipe), so every prompt must either be satisfied by env/flags or refused.
 // Only throwaway keys and passwords.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { ECDSA, Wallet } from "xrpl";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -24,7 +24,16 @@ interface Run {
   stderr: string;
 }
 
-const run = (args: string[], options: { env?: Record<string, string | undefined>; input?: string; vault: string }): Run => {
+/** Makes the file system misbehave inside the CLI process (see test/fixtures/fs-faults.mjs). */
+const withFault = (fault: "disk-full" | "grow") => ({
+  env: { NETWORK_WALLET_CORE_TEST_FAULT: fault },
+  nodeArgs: ["--import", pathToFileURL(join(root, "test", "fixtures", "fs-faults.mjs")).href],
+});
+
+const run = (
+  args: string[],
+  options: { env?: Record<string, string | undefined>; input?: string; nodeArgs?: string[]; vault: string },
+): Run => {
   // NO_PROMPT: the child must never reach for the developer's terminal (it would otherwise open /dev/tty or CONIN$).
   const env: Record<string, string | undefined> = {
     ...process.env,
@@ -35,7 +44,7 @@ const run = (args: string[], options: { env?: Record<string, string | undefined>
     ...options.env,
   };
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
-  const result = spawnSync(process.execPath, [cli, ...args], {
+  const result = spawnSync(process.execPath, [...(options.nodeArgs ?? []), cli, ...args], {
     cwd: join(options.vault, ".."),
     encoding: "utf8",
     env: env as NodeJS.ProcessEnv,
@@ -152,9 +161,13 @@ describe("cli", () => {
     expect(run(["export-backup", wallet.classicAddress, "--out", out], { vault }).status).toBe(0);
     expect(existsSync(out)).toBe(true);
     if (process.platform !== "win32") expect(statSync(out).mode & 0o777).toBe(0o600);
+    expect(readdirSync(join(vault, "..")).sort()).toEqual(["backup.json", "vault.json"]);
+    const exported = readFileSync(out, "utf8");
     const again = run(["export-backup", wallet.classicAddress, "--out", out], { vault });
     expect(again.status).toBe(1);
     expect(again.stderr).toMatch(/exists/u);
+    expect(readFileSync(out, "utf8")).toBe(exported);
+    expect(readdirSync(join(vault, "..")).sort()).toEqual(["backup.json", "vault.json"]);
     const other = newVault();
     expect(JSON.parse(run(["import-backup", out], { env: withPassword, vault: other }).stdout)).toEqual({
       address: wallet.classicAddress,
@@ -298,6 +311,55 @@ describe("cli", () => {
     const shown = run(["reveal", (JSON.parse(hostile.stdout) as { address: string }).address, "--yes"], { env: withPassword, vault: hostileVault });
     expect(shown.stdout).toMatch(/^[\x20-\x7E\r\n]+$/u);
     expect(JSON.parse(shown.stdout.split("passphrase: ")[1]!)).toBe(passphrase);
+  });
+
+  it("leaves no backup file behind when the disk fills up half way", () => {
+    const vault = newVault();
+    const wallet = fixedSeed();
+    run(["import", "--type", "seed"], { env: withPassword, input: wallet.seed!, vault });
+    const out = join(vault, "..", "backup.json");
+    const fault = withFault("disk-full");
+    const failed = run(["export-backup", wallet.classicAddress, "--out", out], { ...fault, vault });
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toMatch(/the output file cannot be written/u);
+    expect(readdirSync(join(vault, "..")).sort()).toEqual(["vault.json"]);
+    // The name is free, so the export can be repeated as it is.
+    expect(run(["export-backup", wallet.classicAddress, "--out", out], { vault }).status).toBe(0);
+    expect(run(["import-backup", out], { env: withPassword, vault: newVault() }).status).toBe(0);
+  });
+
+  it("stops reading an input file that grows after its size was checked", () => {
+    const vault = newVault();
+    const wallet = fixedSeed();
+    run(["import", "--type", "seed"], { env: withPassword, input: wallet.seed!, vault });
+    const out = join(vault, "..", "backup.json");
+    run(["export-backup", wallet.classicAddress, "--out", out], { vault });
+    const file = join(vault, "..", "backup.input");
+    const fault = withFault("grow");
+    for (const command of [["import-backup", file], ["sign-tx", wallet.classicAddress, file, "--yes"]]) {
+      writeFileSync(file, readFileSync(out));
+      const grown = run(command, { env: { ...withPassword, ...fault.env }, nodeArgs: fault.nodeArgs, vault: newVault() });
+      expect(statSync(file).size).toBeGreaterThan(3 * 1024 * 1024);
+      expect(grown.status).toBe(1);
+      expect(grown.stderr).toMatch(/the file is not a regular file of a sane size/u);
+    }
+    // The same file is read when it stays as it is.
+    writeFileSync(file, readFileSync(out));
+    expect(run(["import-backup", file], { env: withPassword, vault: newVault() }).status).toBe(0);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a FIFO as an input file without waiting for a writer", () => {
+    const vault = newVault();
+    const wallet = fixedSeed();
+    run(["import", "--type", "seed"], { env: withPassword, input: wallet.seed!, vault });
+    const fifo = join(vault, "..", "fifo");
+    execFileSync("mkfifo", [fifo]);
+    for (const command of [["import-backup", fifo], ["sign-tx", wallet.classicAddress, fifo, "--yes"]]) {
+      // A process that waits for the FIFO is stopped by the timeout of run, and then has no exit status.
+      const result = run(command, { env: withPassword, vault });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/the file is not a regular file of a sane size/u);
+    }
   });
 
   it("reads a transaction file saved with a BOM", () => {
